@@ -451,7 +451,7 @@ fn an_answer_opens_the_next_one(cx: &mut TestAppContext) {
     home.click("command-center-row-1");
     home.click("command-center-option-1");
     assert_eq!(home.sent(ONE, 1), [json!(["o", "There"])]);
-    home.says("Sent to One: There");
+    home.says("Sent to “One”: There");
     home.says("It goes to main");
     home.click("command-center-no");
     assert_eq!(home.sent(TWO, 1), [json!(["t", false])]);
@@ -463,7 +463,7 @@ fn an_answer_opens_the_next_one(cx: &mut TestAppContext) {
     home.types("Rosa");
     home.keys("enter");
     assert_eq!(home.sent(THREE, 1), [json!(["w", "Rosa"])]);
-    home.says("Sent to Three: Rosa");
+    home.says("Sent to “Three”: Rosa");
     home.says("No session needs you");
 }
 
@@ -487,7 +487,7 @@ fn own_words_go_to_the_question_that_asks_for_them(cx: &mut TestAppContext) {
     home.says("on the moon");
     home.ask(ONE, "s2", write("Deploy: Where to?"));
     assert_eq!(home.sent(ONE, 3)[2..], [json!(["s2", "on the moon"])]);
-    home.says("Sent to One: on the moon");
+    home.says("Sent to “One”: on the moon");
 }
 
 /// `ask_user_choice` ends its list with other words than `ask_user_question`.
@@ -530,7 +530,7 @@ fn own_words_wait_while_the_feed_still_asks(cx: &mut TestAppContext) {
             home.ask(n, "s2", write("Deploy: Where to?"));
             let sent = home.sent(n, 2);
             assert_eq!(sent[1..], [json!(["s2", "on the moon"])]);
-            home.says("Sent to One: on the moon");
+            home.says("Sent to “One”: on the moon");
             home.feed(n, [Incoming::Ui(feed_event(3, Value::Null))]);
             past_the_grace(&mut home.cx);
             home.quiet_about("One, needs you");
@@ -1095,7 +1095,7 @@ fn words_that_arrive_leave_the_keyboard_alone(cx: &mut TestAppContext) {
     home.types(" thing");
     assert_eq!(home.sent(ONE, 2)[1..], [json!(["s2", "on the moon"])]);
     home.says("and another thing");
-    home.says("Sent to One: on the moon");
+    home.says("Sent to “One”: on the moon");
     assert!(!home.shows("command-center-yes"), "the session stays");
     home.keys("enter");
     assert_eq!(home.sent(ONE, 3)[2..], [json!("and another thing")]);

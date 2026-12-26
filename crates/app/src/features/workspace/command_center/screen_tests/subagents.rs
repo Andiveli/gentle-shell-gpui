@@ -68,9 +68,9 @@ fn a_subagent_tells_what_it_is_about(cx: &mut TestAppContext) {
     assert_eq!(home.talks_to(), "Three ↳ Worker 1");
     assert_eq!(home.chosen_agent().len(), 1);
     assert!(home.chosen_agent()[0].starts_with("Worker 1, Compare the parsers"));
-    home.says("Tell Three something about this subagent");
-    home.says("Subagent of Three");
-    home.says("It asked Three and waits for the answer");
+    home.says("Tell “Three” something about this subagent");
+    home.says("Subagent of “Three”");
+    home.says("It asked “Three” and waits for the answer");
     home.says("Which of the two parsers do I keep?");
     home.says("Compare both parsers and say which one to keep");
     home.says("Read old.rs");
@@ -139,17 +139,17 @@ fn writing_about_a_subagent_goes_to_its_session(cx: &mut TestAppContext) {
     home.agents_say(THREE, three());
     home.click("command-center-agent-2-0");
     home.redraw();
-    home.says("It only listens to Three");
+    home.says("It only listens to “Three”");
     home.types("keep the new one");
     home.keys("enter");
     let about = "About your subagent gentle-ai-worker 1 (Compare the parsers): keep the new one";
     assert_eq!(home.sent(THREE, 1), [json!(about)]);
-    home.says("Sent to Three, about Worker 1");
+    home.says("Sent to “Three”, about Worker 1");
     assert_eq!(home.message(), "");
 
     home.ask(THREE, "w", write("Name it"));
     home.redraw();
-    home.says("doesn't answer the question Three has for you");
+    home.says("doesn't answer the question “Three” has for you");
     home.types("and hurry");
     home.keys("enter");
     let sent = home.sent(THREE, 2);
@@ -176,7 +176,7 @@ fn a_subagent_that_goes_is_still_read(cx: &mut TestAppContext) {
         .map(|id| (id.as_str(), id.as_str(), "completed"))
         .collect();
     home.subagents(THREE, &agents);
-    home.says("Three no longer lists this subagent");
+    home.says("“Three” no longer lists this subagent");
     home.says("Worker 2, Write the tests");
     assert_eq!(home.talks_to(), "Three ↳ Worker 2");
 }
@@ -373,7 +373,7 @@ fn a_row_of_the_list_shows_its_subagent(cx: &mut TestAppContext) {
         let name = press.map_or("Explore 3", |_| "Explore 2");
         assert_eq!(home.talks_to(), format!("Three ↳ {name}"));
         assert!(home.chosen_agent()[0].starts_with(name));
-        home.says("Subagent of Three");
+        home.says("Subagent of “Three”");
         home.click("command-center-see-session");
         home.redraw();
         assert_eq!(home.talks_to(), "Three");
@@ -415,6 +415,6 @@ fn the_agents_window_opens_on_the_subagent(cx: &mut TestAppContext) {
     let ids: Vec<String> = (20..75).map(|n| format!("s{n}")).collect();
     let agents = ids.iter().map(|id| (id.as_str(), "Other", "completed"));
     home.subagents(THREE, &agents.collect::<Vec<_>>());
-    home.says("Three no longer lists this subagent");
+    home.says("“Three” no longer lists this subagent");
     assert!(!home.shows("command-center-open-agents"));
 }

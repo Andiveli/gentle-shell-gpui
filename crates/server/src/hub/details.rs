@@ -92,6 +92,9 @@ impl Told {
                 ..Self::default()
             };
         } else {
+            if record["type"] == "compaction_end" {
+                self.forgets("context");
+            }
             self.recent.hears(record);
             self.news |= self.hears(record);
             if self.agents.hears(record) {
@@ -192,6 +195,7 @@ impl Told {
                 };
                 self.rev += 1;
                 self.todo = todo_of(tasks, self.rev);
+                self.forgets("todo");
                 true
             }
             Some("message_end") => {
@@ -241,6 +245,13 @@ impl Told {
     /// conversation it left.
     pub fn wants_past(&self) -> bool {
         self.past.is_none() && !self.moved
+    }
+
+    /// Its agent said how `field` is now: what its file said is over.
+    fn forgets(&mut self, field: &str) {
+        if let Some(Value::Object(past)) = &mut self.past {
+            past.remove(field);
+        }
     }
 
     /// What [`recent::past`] read.
@@ -533,6 +544,24 @@ mod tests {
             checked(&json!({"question": question}))["question"]["descriptions"],
             json!({"The guide": "5 pages", "The website": ""})
         );
+    }
+
+    /// What its file said doesn't come back once its agent says it is over.
+    #[test]
+    fn what_its_agent_cleared_is_not_told_from_its_file() {
+        let mut told = Told::default();
+        told.remember(json!({"asked": "Fix it", "context": {"tokens": 5},
+            "todo": [{"title": "Find it", "status": "done"}]}));
+        assert_eq!(told.details(false, None)["context"], json!({"tokens": 5}));
+        told.note(&json!({"type": "compaction_end"}));
+        told.note(
+            &json!({"type": "tool_execution_end", "toolName": "todo", "toolCallId": "t",
+            "result": {"details": {"gentleTodo": {"tasks": []}}}}),
+        );
+        let details = told.details(false, None);
+        assert_eq!(details.get("context"), None);
+        assert_eq!(details.get("todo"), None);
+        assert_eq!(details["asked"], "Fix it");
     }
 
     #[test]

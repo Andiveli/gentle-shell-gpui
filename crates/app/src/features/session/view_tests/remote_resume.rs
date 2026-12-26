@@ -773,14 +773,10 @@ fn paged_history_ordinary_results_survive_call_eviction(cx: &mut TestAppContext)
     }
 }
 
-/// Scrolled up until the newest page is let go, the session still said what it
-/// last said, and not what the older pages on screen have.
-#[gpui::test]
-fn paged_history_keeps_the_last_thing_said(cx: &mut TestAppContext) {
-    let (view, cx) = remote_tab(cx);
-    let mut played = Played::attach(&view, cx);
+/// Five pages of one answer each, saying which page they are.
+fn five_answers() -> impl Fn(&Value) -> Vec<Value> {
     let pages = five_pages();
-    let answer = |m: &Value| {
+    move |m: &Value| {
         let mut replies = pages(m);
         if m["type"] == "attach" || m["command"]["type"] == "get_history_page" {
             let page = if m["type"] == "attach" {
@@ -793,7 +789,16 @@ fn paged_history_keeps_the_last_thing_said(cx: &mut TestAppContext) {
                 "content": [{"type": "text", "text": text}]}]);
         }
         replies
-    };
+    }
+}
+
+/// Scrolled up until the newest page is let go, the session still said what it
+/// last said, and not what the older pages on screen have.
+#[gpui::test]
+fn paged_history_keeps_the_last_thing_said(cx: &mut TestAppContext) {
+    let (view, cx) = remote_tab(cx);
+    let mut played = Played::attach(&view, cx);
+    let answer = five_answers();
     played.play(&view, cx, &answer, |cx| probed(&view, cx));
     let mut detached = 0;
     for up in [true, true, true, true, false, false] {
@@ -807,6 +812,41 @@ fn paged_history_keeps_the_last_thing_said(cx: &mut TestAppContext) {
         });
     }
     assert!(detached > 0, "the newest page was never let go");
+    view.read_with(cx, |v, _| assert_eq!(v.last_said(), Some("answer 4")));
+}
+
+/// An answer still being written as the newest page is let go, and that ends
+/// with no text, isn't what was last said.
+#[gpui::test]
+fn paged_history_forgets_an_answer_that_ended_empty(cx: &mut TestAppContext) {
+    let (view, cx) = remote_tab(cx);
+    let mut played = Played::attach(&view, cx);
+    let answer = five_answers();
+    played.play(&view, cx, &answer, |cx| probed(&view, cx));
+    let message =
+        |kind: &str| json!({"type": kind, "message": {"role": "assistant", "content": []}});
+    let hears = |cx: &mut VisualTestContext, event: Value| {
+        view.update_in(cx, |v, w, cx| {
+            v.handle_batch(vec![Incoming::Event(event)], w, cx)
+        });
+    };
+    hears(cx, message("message_start"));
+    hears(
+        cx,
+        json!({"type": "message_update", "assistantMessageEvent":
+            {"type": "text_delta", "contentIndex": 0, "delta": "Sec"}}),
+    );
+    for _ in 0..4 {
+        view.update(cx, |v, cx| v.history_scroll(true, false, cx));
+        played.play(&view, cx, &answer, |cx| {
+            view.read_with(cx, |v, _| v.history_status().is_none())
+        });
+    }
+    view.read_with(cx, |v, _| {
+        assert!(v.history.is_detached());
+        assert_eq!(v.last_said(), Some("Sec"));
+    });
+    hears(cx, message("message_end"));
     view.read_with(cx, |v, _| assert_eq!(v.last_said(), Some("answer 4")));
 }
 

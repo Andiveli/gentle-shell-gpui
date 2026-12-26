@@ -220,7 +220,7 @@ fn a_session_there_that_refuses_gives_the_message_back(cx: &mut TestAppContext) 
     let snapshot = relay::snapshot("other", json!([]), json!({"sessionId": "s8"}), Vec::new());
     end.send(&snapshot).unwrap();
     let asked = home.prompted(&end, "other", "go on");
-    home.comes_to_say("Sent to other");
+    home.comes_to_say("Sent to “other”");
     end.send(&refuses(&asked)).unwrap();
     home.comes_to_say(TOLD);
     assert_eq!(home.message(), "go on");

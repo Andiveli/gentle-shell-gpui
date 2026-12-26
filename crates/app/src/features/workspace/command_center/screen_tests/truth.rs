@@ -149,7 +149,7 @@ fn a_message_opens_a_tab_not_opened_yet(cx: &mut TestAppContext) {
     home.redraw();
     assert!(at_home(&home.workspace, &mut home.cx));
     assert_eq!(home.started.get(), 1);
-    home.says("Quiet 2 gets it as soon as it is up");
+    home.says("“Quiet 2” gets it as soon as it is up");
     home.quiet_about("wake up");
     let built = home.workspace.read_with(&home.cx, |ws, _| {
         let tabs = ws.spaces[0].tabs.iter();
@@ -160,7 +160,7 @@ fn a_message_opens_a_tab_not_opened_yet(cx: &mut TestAppContext) {
     home.back(new);
     assert_eq!(home.sent(new, 1), [json!("wake up")]);
     home.redraw();
-    home.says("Sent to Quiet 2");
+    home.says("Sent to “Quiet 2”");
     home.quiet_about("as soon as it is up");
 }
 
@@ -233,7 +233,7 @@ fn a_message_leaves_the_question_waiting(cx: &mut TestAppContext) {
     home.ask(ONE, "o", select(&["Here", "Type something."]));
     home.keys("enter");
     assert_eq!(home.sent(ONE, 1), [json!("on the moon")]);
-    home.says("Sent to One");
+    home.says("Sent to “One”");
     home.says("Its question still waits for your answer");
     home.click("command-center-sent-answer");
     home.types("mars");

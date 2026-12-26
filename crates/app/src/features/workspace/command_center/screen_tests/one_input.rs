@@ -72,7 +72,7 @@ fn the_keyboard_goes_where_it_is_wanted(cx: &mut TestAppContext) {
     home.redraw();
     assert_eq!(home.talks_to(), "One");
     assert!(home.active().starts_with("1. One"), "{}", home.active());
-    home.says("Start typing to write to One");
+    home.says("Start typing to write to “One”");
     home.keys("right");
     assert!(home.active().starts_with("2. Two"), "{}", home.active());
     home.keys("h i");
@@ -101,7 +101,7 @@ fn writing_to_one_that_asks_answers_it(cx: &mut TestAppContext) {
     home.click("command-center-card-0");
     home.redraw();
     assert_eq!(home.send_says(), "Answer");
-    home.says("Answer One in your own words");
+    home.says("Answer “One” in your own words");
     assert!(!home.shows("command-center-answer-field"));
     home.keys("enter");
     assert_eq!(home.sent(ONE, 1), [json!(["w", "Rosa"])]);
@@ -126,7 +126,7 @@ fn a_list_of_options_gets_a_message(cx: &mut TestAppContext) {
     home.click("command-center-row-1");
     home.redraw();
     assert_eq!(home.send_says(), "Send");
-    home.says("Write to One");
+    home.says("Write to “One”");
     home.says("This question takes one of its options");
     home.types("why there?");
     home.keys("enter");

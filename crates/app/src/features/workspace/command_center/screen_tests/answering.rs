@@ -48,11 +48,11 @@ fn sessions_called_the_same_say_where_they_are(cx: &mut TestAppContext) {
     home.click("command-center-card-2");
     home.redraw();
     assert_eq!(home.talks_to(), "Fix · B");
-    home.says("Write to Fix · B");
+    home.says("Write to “Fix · B”");
     home.types("hello");
     home.keys("enter");
     assert_eq!(home.sent(THREE, 1), [json!("hello")]);
-    home.says("Sent to Fix · B");
+    home.says("Sent to “Fix · B”");
     home.quiet_about("Fix · B · B");
     home.target("command-center-target-1");
     home.redraw();
@@ -192,7 +192,7 @@ fn several_options_are_chosen_here(cx: &mut TestAppContext) {
         home.sent(ONE, 3)[1..],
         [json!(["b", "[ ] Text"]), json!(["c", "Done"])]
     );
-    home.says("Sent to One: Text, Files");
+    home.says("Sent to “One”: Text, Files");
     home.redraw();
     assert_eq!(home.talks_to(), "Two");
 }
@@ -222,7 +222,7 @@ fn what_was_written_for_a_question_that_went_is_a_message(cx: &mut TestAppContex
     home.click("command-center-send-instead");
     assert_eq!(home.sent(ONE, 2), [json!(["w", "x"]), json!("Rosa")]);
     assert_eq!(home.message(), "");
-    home.says("Sent to One");
+    home.says("Sent to “One”");
 }
 
 /// S22: Later says so, and is undone: the session is back in its place, open.
@@ -232,7 +232,7 @@ fn later_is_undone(cx: &mut TestAppContext) {
     home.all_ask(confirm);
     home.keys("1");
     home.click("command-center-later");
-    home.says("One waits for later");
+    home.says("“One” waits for later");
     assert!(home.rows()[2].contains("One"));
     home.after(20_000);
     home.click("command-center-undo");

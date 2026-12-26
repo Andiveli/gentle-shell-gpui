@@ -2725,7 +2725,7 @@ async function phoneViews(t, language, request = (path) => {
   t.after(() => env.sources.forEach((s) => { if (s.readyState === 1) s.fire('open', {}); }));
   const listeners = {};
   const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language } });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language, clipboard: globalThis.navigator?.clipboard } });
   globalThis.window = {
     innerWidth: 390, innerHeight: 760,
     addEventListener(name, fn) { listeners[name] = fn; },
@@ -8245,7 +8245,8 @@ function copied(t, ...items) {
     return items.map((types) => ({ types, getType: async (type) => ({ name: '', type, size: 8 }) }));
   };
   Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { read } });
-  t.after(() => { delete globalThis.navigator.clipboard; });
+  const { navigator } = globalThis; // a page may come with its own
+  t.after(() => { delete navigator.clipboard; });
   return (...others) => { items = others; };
 }
 
@@ -8920,6 +8921,43 @@ test('Command center: a pasted image goes with its message, to whom it was paste
   assert.equal(images(), 0);
 });
 
+test('Command center: an image goes to whom it was pasted for, though another is chosen while it is read', async (t) => {
+  copied(t, ['image/png']);
+  globalThis.FileReader = class { readAsDataURL(file) { this.result = `data:${file.type};base64,AA==`; queueMicrotask(() => this.onload()); } };
+  t.after(() => { delete globalThis.FileReader; });
+  const c = centerOf(t, [boxed([doing('w', 'working'), doing('f', 'failed')])]);
+  const images = () => byTag(classed(c.root, 'thumbs')[0], 'LI').length;
+  const { read } = navigator.clipboard;
+  let go;
+  navigator.clipboard.read = () => new Promise((done) => { go = () => done(read()); });
+  await c.tap(c.row('w'));
+  const pasted = buttonNamed(c.root, 'Paste a copied image').click();
+  await c.tap(c.row('f'));
+  go();
+  await pasted;
+  await settled();
+  assert.equal(images(), 0);
+  await c.tap(c.row('w'));
+  assert.equal(images(), 1);
+  await c.tap('Remove image 1');
+  assert.equal(images(), 0);
+});
+
+test('Command center: how a message went names whom it was for when another is chosen by then', async (t) => {
+  let end;
+  const c = centerOf(t, [boxed([doing('w', 'working'), doing('f', 'failed')])], (path) => (path === 'api/command' ? new Promise((done) => { end = done; }) : undefined));
+  for (const [how, said] of [[{ success: true }, '“Talk w”: Sent.'], [{ error: 'no agent' }, '“Talk w”: no agent']]) {
+    await c.tap(c.row('w'));
+    await c.write('go on');
+    const sent = c.tap('Send');
+    await settled();
+    await c.tap(c.row('f'));
+    end(answer(how));
+    await sent;
+    assert.equal(c.said(), said);
+  }
+});
+
 test('Command center: a box per machine in the host’s order, quiet ones folded with their counts, and one out of reach says so', async (t) => {
   const c = centerOf(t, [
     boxed([doing('u', 'unknown', { state: 'working' })], { id: 'far', name: 'far', host: false, status: 'unreachable', lastSeen: null, sessionsKnown: false, center: { place: 1 } }),
@@ -9261,8 +9299,8 @@ test('Command center: the panel shows five subagents, those at work and then the
   assert.equal(more().getAttribute('aria-expanded'), 'true');
   // One of the rest is chosen, and back from it the list is as it was.
   await c.tap(classed(c.panel(), 'subagent').at(-1));
-  assert.match(textOf(c.panel()), /Agent 0.*Subagent of Talk many/);
-  await c.tap('See Talk many');
+  assert.match(textOf(c.panel()), /Agent 0.*Subagent of “Talk many”/);
+  await c.tap('See “Talk many”');
   assert.equal(names(), '318765420');
   await c.tap(more());
   assert.equal(names(), '31876');
@@ -9318,15 +9356,15 @@ test('Command center: a chosen subagent says what it needs, was asked, did and g
   await c.tap(hanging(c)[0]);
   assert.deepEqual(c.reads, ['b9/w1']);
   const says = textOf(c.panel());
-  for (const part of ['Worker 1', 'Task w1', 'Subagent of Talk b9', 'It asked Talk b9', 'Which wait?', 'Write the tests.', 'Read a.rs', 'Bash cargo test',
-    'Only its latest steps', 'Halfway there', 'It only listens to Talk b9', 'doesn’t answer the question Talk b9 has']) assert.ok(says.includes(part), `${part}: ${says}`);
+  for (const part of ['Worker 1', 'Task w1', 'Subagent of “Talk b9”', 'It asked “Talk b9”', 'Which wait?', 'Write the tests.', 'Read a.rs', 'Bash cargo test',
+    'Only its latest steps', 'Halfway there', 'It only listens to “Talk b9”', 'doesn’t answer the question “Talk b9” has']) assert.ok(says.includes(part), `${part}: ${says}`);
   assert.equal(classed(c.panel(), 'choices').length, 0, 'the session’s question can’t be answered here');
   const text = 'Pay $& {task} $$';
   await c.write(text);
   await c.tap('Send');
   assert.deepEqual(c.posts, [['api/command', { machine: 'm', session: 'b9', command: { type: 'prompt', streamingBehavior: 'steer',
     message: `About your subagent gentle-ai-worker 1 (Task w1): ${text}` } }]]);
-  assert.match(c.said(), /Sent to Talk b9, about Worker 1/);
+  assert.match(c.said(), /Sent to “Talk b9”, about Worker 1/);
   assert.equal(c.field().value, '');
   // Each keeps its own words.
   await c.write('for the first');
@@ -9334,7 +9372,7 @@ test('Command center: a chosen subagent says what it needs, was asked, did and g
   assert.equal(c.field().value, '');
   await c.tap(hanging(c)[0]);
   assert.equal(c.field().value, 'for the first');
-  await c.tap('See Talk b9');
+  await c.tap('See “Talk b9”');
   assert.match(textOf(c.panel()), /Which for b9\?/);
   assert.equal(c.field().value, '');
 });
@@ -9351,7 +9389,7 @@ test('Command center: what isn’t known of a subagent is said so, and one no lo
   await settled();
   says = textOf(c.panel());
   assert.match(says, /Verify/);
-  assert.match(says, /Talk w no longer lists this subagent/);
+  assert.match(says, /“Talk w” no longer lists this subagent/);
   assert.doesNotMatch(says, /exit code 3|failed/);
 });
 
@@ -9405,7 +9443,7 @@ for (const gone of [false, true]) {
     const to = textOf(classed(c.root, 'center-to')[0]);
     if (gone) {
       assert.equal(to, `Talk ${id}`);
-      assert.match(c.said(), new RegExp(`Worker 1 is no longer listed, so your text is now for Talk ${id}`));
+      assert.match(c.said(), new RegExp(`Worker 1 is no longer listed, so your text is now for “Talk ${id}”`));
     } else {
       assert.equal(to, `Worker 1 · Talk ${id}`);
       assert.match(textOf(c.panel()), /Subagent of/);
@@ -9761,7 +9799,7 @@ test('Command center: a subagent’s card says what it runs on, spent and took, 
   assert.deepEqual(rows(), ['Model: lab/big-1 · high', 'Tokens: 34,210', 'Cost: $0.270', 'Time: 1m 5s', 'Turns: 3', 'Tools used: 7']);
   assert.match(textOf(c.panel()), /What it did isn’t known here/);
   c.details['z/w1'] = { subagent: { ...one, needs: 'nothing' } };
-  await c.tap(buttonNamed(c.panel(), 'Back to Talk z') || 'See Talk z');
+  await c.tap(buttonNamed(c.panel(), 'Back to “Talk z”') || 'See “Talk z”');
   await c.tap(classed(c.panel(), 'subagent')[0]);
   assert.deepEqual(rows(), []);
 });
@@ -9825,7 +9863,7 @@ test('a card has its way back above it, 44 px, in the phone’s language; its ×
   assert.equal(textOf(panel.childNodes[0]), 'Volver al Centro de mando');
   assert.match(rule('.ghost'), /min-height: 44px/);
   await classed(panel, 'subagent')[0].click();
-  assert.equal(textOf(panel.childNodes[0]), 'Volver a Talk w');
+  assert.equal(textOf(panel.childNodes[0]), 'Volver a “Talk w”');
   await classed(root, 'center-row')[1].click();
   await nextTurn();
   assert.equal(cardOf(root), 'Talk v', 'another card takes the place of both');
@@ -9871,7 +9909,7 @@ test('Back leads to the screen each one was opened from, and never between two o
   await v.follow(linkByHref(root, '#/'));
   v.go('#/s/m/w');
   v.go('#/s/m/i');
-  assert.equal(arrow(root).getAttribute('aria-label'), 'Back to Talk w');
+  assert.equal(arrow(root).getAttribute('aria-label'), 'Back to “Talk w”');
   const seen = [];
   for (let n = 0; n < 4; n += 1) {
     await v.back();
@@ -9909,6 +9947,9 @@ test('Command center: a text on its way goes once though the screen is left, and
 });
 
 test('Command center: what was written for a new session waits, unsent, in the one started in another folder', async (t) => {
+  copied(t, ['image/png']);
+  globalThis.FileReader = class { readAsDataURL(file) { this.result = `data:${file.type};base64,AA==`; queueMicrotask(() => this.onload()); } };
+  t.after(() => { delete globalThis.FileReader; });
   const posts = [];
   const v = await phoneViews(t, 'en-x-other-folder', (path, options) => {
     if (path === 'api/workspaces') return answer({ workspaces: [] });
@@ -9921,6 +9962,9 @@ test('Command center: what was written for a new session waits, unsent, in the o
   const field = () => byTag(root, 'TEXTAREA')[0];
   field().value = 'a new idea';
   await field().fire('input');
+  await buttonNamed(root, 'Paste a copied image').click();
+  await settled();
+  assert.equal(byTag(classed(root, 'thumbs')[0], 'LI').length, 1);
   await classed(root, 'center-pick')[0].click();
   await nextTurn();
   await v.follow(byTag(appEl, 'A').find((a) => textOf(a) === 'Another folder'));
@@ -9935,5 +9979,8 @@ test('Command center: what was written for a new session waits, unsent, in the o
   v.go(location.hash);
   assert.equal(location.hash, '#/s/m/w');
   assert.equal(field().value, 'a new idea');
+  assert.equal(byTag(classed(root, 'thumbs')[0], 'LI').length, 1, 'its image goes along');
   assert.deepEqual(posts, ['api/open'], 'nothing was sent');
+  v.go('#/');
+  assert.equal(byTag(classed(root, 'thumbs')[0], 'LI').length, 0, 'and is for no other');
 });

@@ -375,7 +375,9 @@ impl History {
         } else {
             if self.detached.is_none() {
                 let mut live = std::mem::take(transcript);
-                self.last_said = live.items.iter().rev().find_map(said).map(str::to_string);
+                // What the live end keeps is read there, as it changes.
+                let goes = &live.items[..old_len.min(live.items.len())];
+                self.last_said = goes.iter().rev().find_map(said).map(str::to_string);
                 live.replace_history(old_len, Transcript::default());
                 self.detached = Some(live);
             }

@@ -145,6 +145,7 @@ export const state = {
   unfolded: new Set(), // the machines whose quiet sessions the Command center shows
   filter: null, // the machine the session views show, or all
   unsent: new Map(), // `${machine}\n${session}` -> texts not sent when its screen was left
+  unsentImages: new Map(), // the same, of the images pasted for a session before it was there
   profileEdits: new Map(), // `${machine}\n${profile}` -> its edits (`editOf`) and what came of them, kept until the page closes
   latest: new Map(), // `${machine}\n${session}` -> {lead, code} seen in its records
 };
@@ -566,11 +567,13 @@ async function readImage(file) {
 }
 
 // A button that takes the images copied on this device: a phone's keyboard
-// doesn't paste one in a field of text. `take` gets them, `say` why not.
+// doesn't paste one in a field of text. `take` gets them, and `whom` they were
+// for as it was pressed; `say` why not.
 // None where the browser can't read what was copied.
-function pasteButton(take, say) {
+function pasteButton(take, say, whom) {
   if (!globalThis.navigator?.clipboard?.read) return null;
   return h('button', { class: 'attach', type: 'button', 'aria-label': ui('paste_image'), onclick: async () => {
+    const to = whom?.();
     say('');
     let copied;
     try {
@@ -581,7 +584,7 @@ function pasteButton(take, say) {
     const typed = copied.map((item) => [item, item.types.find((type) => IMAGE_TYPES.has(type))]).filter(([, type]) => type);
     if (!typed.length) return say(ui('paste_none'));
     try {
-      await take(await Promise.all(typed.map(([item, type]) => item.getType(type))));
+      await take(await Promise.all(typed.map(([item, type]) => item.getType(type))), to);
     } catch (error) {
       say(error.message);
     }
@@ -590,8 +593,8 @@ function pasteButton(take, say) {
 const pastedFiles = (event) => [...(event.clipboardData?.items || [])].filter((x) => x.kind === 'file').map((x) => x.getAsFile()).filter(Boolean);
 
 // The image `n` waiting to be sent, and the button that takes it out.
-const imageThumb = (image, n, remove) => h('li', {}, h('img', { src: image.url, alt: `Image ${n}` }),
-  h('button', { class: 'x', type: 'button', 'aria-label': `Remove image ${n}`, onclick: remove }, icon('x')));
+const imageThumb = (image, n, remove) => h('li', {}, h('img', { src: image.url, alt: ui('image_n', { n }) }),
+  h('button', { class: 'x', type: 'button', 'aria-label': ui('remove_image_n', { n }), onclick: remove }, icon('x')));
 const sentImages = (images) => images.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
 
 // `blob` as a data URL, or an error saying `problem`.
@@ -1291,7 +1294,7 @@ function origin(at = routeParts(globalThis.location?.hash)) {
   const parts = routeParts(href);
   const name = { machines: ui('nav_machines'), stats: ui('nav_stats'), settings: ui('nav_settings') }[parts[0]];
   const label = workspaceRoute(parts) ? ui('workspace_back') : parts[0] === 'spaces' ? ui('back_to_spaces')
-    : parts[0] === 's' ? ui('profiles_back_to', { name: sessionName(parts[1], parts[2]) })
+    : parts[0] === 's' ? ui('center_back_to', { name: sessionName(parts[1], parts[2]) })
       : ['bots', 'all-bots'].includes(parts[0]) ? (words || botTexts)?.['phone.bots.back'] : name ? ui('profiles_back_to', { name }) : ui('back_to_center');
   return { href, label };
 }
@@ -2500,7 +2503,7 @@ export function center(was) {
     takeImages(pasted).catch((error) => say(error.message, true));
   } });
   const thumbs = h('ul', { class: 'thumbs', 'aria-label': ui('attachments'), hidden: true });
-  const pasteImage = pasteButton(takeImages, (why) => say(why, true));
+  const pasteImage = pasteButton(takeImages, (why) => say(why, true), () => draftKey());
   const submit = h('button', { class: 'btn primary small', type: 'button', onclick: () => fresh() && send() });
   const note = h('p', { class: 'center-note', id: 'center-note', role: 'status' });
   const panel = h('section', { class: 'center-panel', hidden: true });
@@ -2837,9 +2840,8 @@ export function center(was) {
     if (images.length) centerImages.set(k, images);
     else centerImages.delete(k);
   }
-  // The images copied go to whom the input writes to as they are asked for.
-  async function takeImages(files) {
-    const k = draftKey();
+  // `files`, pasted for the draft `k`.
+  async function takeImages(files, k = draftKey()) {
     const read = await Promise.all(files.map(readImage));
     setImages(k, [...imagesFor(k), ...read]);
     centerScreen?.sent();
@@ -2881,10 +2883,13 @@ export function center(was) {
     const about = chosen?.agent ? person : null;
     const message = about ? ui(about.task ? 'center_subagent_about_task' : 'center_subagent_about', { ...about, text }) : text;
     const title = about && sessionTitle(findSession(chosen.machine, chosen.session).session);
+    let from = draftKey();
+    const whom = about?.name || (chosen ? sessionTitle(findSession(chosen.machine, chosen.session).session) : ui('new_session'));
     centerSending = true;
     say('');
     draw();
-    // Said on the screen there is by then, which may be another one.
+    // Said on the screen there is by then, which may be another one, or write
+    // to another one: then with whom it was for.
     let outcome;
     try {
       if (what === 'start') {
@@ -2915,11 +2920,12 @@ export function center(was) {
           why += ` ${ui('center_subagent_back', { name: about.name, session: title })}`;
         }
         choose(target, { byItself: true, agent: gone ? null : about });
+        from = draftKey();
       }
       outcome = [why, true];
     }
     centerSending = false;
-    centerScreen?.ended(...outcome);
+    centerScreen?.ended(from, whom, ...outcome);
   }
 
   async function give(target, q, payload) {
@@ -3153,7 +3159,7 @@ export function center(was) {
   // The way back from a card, on top of it: to its session's, or to the list.
   function cardBack(name) {
     return h('button', { class: 'ghost center-back', type: 'button', 'data-key': 'back', onclick: () => choose(cards.length > 1 ? cards[0] : null) },
-      icon('back', 'm'), name ? ui('profiles_back_to', { name }) : ui('back_to_center'));
+      icon('back', 'm'), name ? ui('center_back_to', { name }) : ui('back_to_center'));
   }
 
   // The chosen subagent: what it needs, what it was asked, what it did and
@@ -3393,8 +3399,8 @@ export function center(was) {
       if (k === draftKey()) input.value = '';
       drawInput();
     },
-    ended(text, bad) {
-      say(text, bad);
+    ended(k, whom, text, bad) {
+      say(k === draftKey() ? text : `“${whom}”: ${text}`, bad);
       input.value = centerDrafts.get(draftKey()) || '';
       draw();
     },
@@ -5138,10 +5144,14 @@ export function conversation(machineId, sessionId) {
   // while this one is open: Pi refuses a text after the other was left.
   function takeUnsent() {
     const id = key(machineId, sessionId);
-    const texts = state.unsent.get(id);
-    if (left || !texts || c.sending) return; // the text on its way is still in the composer
+    const texts = state.unsent.get(id) || [];
+    const pasted = state.unsentImages.get(id) || [];
+    if (left || !(texts.length || pasted.length) || c.sending) return; // the text on its way is still in the composer
     state.unsent.delete(id);
+    state.unsentImages.delete(id);
     putAhead(texts);
+    images.push(...pasted);
+    drawThumbs();
     drawAct();
   }
 
@@ -5974,10 +5984,13 @@ function machinesScreen() {
       if (!data?.session) throw new Error(`${machine.name} didn't say which session it started.`);
       // Opened to choose a folder for what the Command center has written: it
       // waits in that session's composer, unsent.
-      const text = history.state?.carries && centerDrafts.get('');
-      if (text?.trim()) {
-        state.unsent.set(key(machine.id, data.session), [text]);
+      if (history.state?.carries) {
+        const text = centerDrafts.get('');
+        const pasted = centerImages.get('');
+        if (text?.trim()) state.unsent.set(key(machine.id, data.session), [text]);
+        if (pasted) state.unsentImages.set(key(machine.id, data.session), pasted);
         centerDrafts.delete('');
+        centerImages.delete('');
       }
       location.hash = sessionHref(machine.id, data.session);
       return;

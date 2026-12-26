@@ -148,7 +148,7 @@ fn a_session_that_refuses_gives_the_message_back(cx: &mut TestAppContext) {
         (home.message(), home.talks_to()),
         ("go on".into(), "One".into())
     );
-    home.quiet_about("Sent to One");
+    home.quiet_about("Sent to “One”");
     assert!(!home.shows("command-center-latest"));
 
     let mut home = Home::new(cx);
@@ -160,8 +160,8 @@ fn a_session_that_refuses_gives_the_message_back(cx: &mut TestAppContext) {
     home.keys("enter");
     home.comes_to_say(TOLD);
     assert_eq!(home.message(), "look twice");
-    home.says("Tell One something about this subagent");
-    home.quiet_about("Sent to One");
+    home.says("Tell “One” something about this subagent");
+    home.quiet_about("Sent to “One”");
 }
 
 /// So does a `!command` that wasn't run.
@@ -177,7 +177,7 @@ fn a_command_that_is_refused_comes_back(cx: &mut TestAppContext) {
         (home.message(), home.talks_to()),
         ("!deploy it".into(), "One".into())
     );
-    home.quiet_about("Sent to One");
+    home.quiet_about("Sent to “One”");
 }
 
 /// Of several messages on their way to one agent only the refused one comes
@@ -266,7 +266,7 @@ fn put_back_with_its_session_closed_it_is_for_no_other(cx: &mut TestAppContext) 
     home.keys("enter");
     home.redraw();
     assert_eq!(home.message(), "");
-    home.says("Sent to Two");
+    home.says("Sent to “Two”");
 }
 
 /// Taken, it still says that it was sent and nothing comes back. Neither does
@@ -281,7 +281,7 @@ fn what_was_taken_does_not_come_back(cx: &mut TestAppContext) {
         home.types(text);
         home.keys("enter");
         home.settles();
-        home.says("Sent to One");
+        home.says("Sent to “One”");
         assert_eq!(home.message(), "", "{text}");
     }
     home.refuses(ONE, "go on");
@@ -292,7 +292,7 @@ fn what_was_taken_does_not_come_back(cx: &mut TestAppContext) {
     home.refused_there(ONE);
     home.back_home();
     home.quiet_about("didn't take your message");
-    home.says("Sent to One");
+    home.says("Sent to “One”");
     assert!(home.shows("command-center-latest"));
     assert_eq!(home.message(), "");
 }

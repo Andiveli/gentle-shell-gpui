@@ -200,7 +200,7 @@ fn what_was_sent_is_said_without_moving_anything(cx: &mut TestAppContext) {
         home.types("hello");
         home.keys("enter");
         home.redraw();
-        home.says("Sent to One");
+        home.says("Sent to “One”");
         home.says("Its question still waits");
         assert_eq!(
             parts.map(|part| home.bounds(part).origin),
@@ -209,7 +209,7 @@ fn what_was_sent_is_said_without_moving_anything(cx: &mut TestAppContext) {
         );
         home.click("command-center-option-1");
         home.redraw();
-        home.says("Sent to One: There");
+        home.says("Sent to “One”: There");
         assert_eq!(
             parts.map(|part| home.bounds(part).origin),
             before,

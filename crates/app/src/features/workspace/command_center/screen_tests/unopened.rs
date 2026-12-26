@@ -159,7 +159,7 @@ fn own_words_reach_a_session_of_another_machine(cx: &mut TestAppContext) {
     home.says("Passing on your words");
     server.send(&relay::resolved("far", "q1")).unwrap();
     let list = relay::sessions(&[asks("far", line("q2"))]);
-    home.told(&server, &list, "Sent to far: on the moon");
+    home.told(&server, &list, "Sent to “far”: on the moon");
     let words = UiAnswer::Value("on the moon".into());
     let answer = home.asked(&server, "answer");
     assert_eq!(answer, relay::answer_to("far", "q2", &words));
