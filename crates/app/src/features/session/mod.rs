@@ -234,6 +234,8 @@ pub struct SessionView {
     reconnecting: bool,
     /// The attachment whose snapshot the tab shows; `None` until one came.
     shown_attachment: Option<u64>,
+    /// The conversation's messages were read since it last started over.
+    conversation_read: bool,
     /// The messages sent and not accepted yet, in the order sent, and the
     /// number of the last one (`held.rs`).
     held: Vec<held::HeldDraft>,
@@ -611,6 +613,7 @@ impl SessionView {
             remote: None,
             reconnecting: false,
             shown_attachment: None,
+            conversation_read: false,
             held: Vec::new(),
             held_seq: 0,
             asleep: false,

@@ -98,12 +98,7 @@ fn conversation_key(session: &Value, omitted: u64, messages: &[Value]) -> u64 {
 /// Esc joins them: steering first, then follow-ups, a blank line apart. Pi
 /// returns their text only; images queued with them are not returned.
 fn queued_text(data: &Value) -> String {
-    joined(gentle_core::message_queue::parse(data))
-}
-
-/// Queued messages' texts, a blank line apart.
-pub(super) fn joined(messages: Vec<gentle_core::message_queue::QueuedMessage>) -> String {
-    messages
+    gentle_core::message_queue::parse(data)
         .into_iter()
         .map(|message| message.text)
         .collect::<Vec<_>>()
@@ -1266,6 +1261,7 @@ impl SessionView {
             self.refresh_model_default(cx);
             self.run_pending_actions(cx);
         }
+        self.conversation_read = true;
         self.settle_held(cx);
     }
 
@@ -1310,6 +1306,7 @@ impl SessionView {
     /// frame). Another one, or none, replaces it, and the prompt history and
     /// task list go back to what they were before the file seeded them.
     pub(super) fn conversation_answered(&mut self, shown: Preload, messages: &[Value]) {
+        self.conversation_read = true;
         match shown {
             Preload::Shown(file) if same_conversation(&file.messages, messages) => {}
             Preload::Shown(file) => {
@@ -1532,12 +1529,15 @@ impl SessionView {
             // them then, so nothing is lost. One whose answer got lost may
             // have taken them out: the rows shown are the only copy.
             let shown = self.activity.queue.clone();
+            let rows = self.hold_queue(&shown);
             self.request(
                 json!({"type": "clear_queue"}),
                 cx,
                 move |this, result, cx| {
                     if result.as_ref().is_err_and(unanswered) {
-                        this.lose_queued(shown, cx);
+                        this.lose(&rows, cx);
+                    } else {
+                        this.release(&rows);
                     }
                     let queued = result.map(|data| queued_text(&data)).unwrap_or_default();
                     // Out of the queue, they are nowhere else until `abort`
@@ -1549,7 +1549,7 @@ impl SessionView {
                         let Some(held) = held else {
                             return;
                         };
-                        this.release(held);
+                        this.release(&[held]);
                         if stopped && send_queued {
                             // Pi answers `abort` once its turn has ended, maybe
                             // before this tab has seen that turn end: a new
@@ -1603,6 +1603,7 @@ impl SessionView {
         // The rows go at once, so a second click can't clear the queue
         // again before the first answer; they come back if the clear fails.
         let shown = std::mem::take(&mut self.activity.queue);
+        let rows = self.hold_queue(&shown);
         cx.notify();
         self.request(
             json!({"type": "clear_queue"}),
@@ -1610,10 +1611,11 @@ impl SessionView {
             move |this, result, cx| {
                 this.activity.editing = None;
                 if result.as_ref().is_err_and(unanswered) {
-                    this.lose_queued(shown, cx);
+                    this.lose(&rows, cx);
                     this.report(result);
                     return;
                 }
+                this.release(&rows);
                 let Some(data) = this.report(result) else {
                     // Not after the turn ended: those rows would be stale.
                     if this.activity.queue.is_empty() && this.transcript.running {

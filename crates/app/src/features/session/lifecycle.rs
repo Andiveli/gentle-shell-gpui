@@ -930,6 +930,7 @@ impl SessionView {
 
     /// Forget the conversation shown, for another one on the same backend.
     pub(super) fn reset_conversation(&mut self) {
+        self.conversation_read = false;
         self.history.clear();
         self.transcript = Transcript::default();
         self.backend.preload = Preload::Off;

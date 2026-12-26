@@ -535,3 +535,73 @@ fn queued_messages_whose_way_out_is_lost_return(cx: &mut TestAppContext) {
         assert_eq!(warnings(cx), 1);
     }
 }
+
+/// What the agent took from the queue before the loss does not return.
+#[gpui_kit::test]
+fn queued_messages_that_arrived_before_the_loss_do_not_return(cx: &mut TestAppContext) {
+    for editing in [false, true] {
+        for (messages, left) in [
+            (json!([user("hello"), user("A"), user("B")]), ""),
+            (json!([user("hello"), user("A")]), "B"),
+        ] {
+            let (view, mut played, cx) = tab(vec![listed(false)], cx);
+            queued(&view, &mut played, cx, &["A", "B"]);
+            if editing {
+                edit_first(&view, &mut played, cx);
+            } else {
+                view.update(cx, |view, cx| view.stop(cx));
+                played.settle(&view, cx);
+            }
+            lose_and_return(&view, &mut played, cx, messages);
+            assert_eq!(composer_text(&view, cx), left, "editing: {editing}");
+            assert_eq!(warnings(cx), usize::from(!left.is_empty()));
+            assert!(!pending(&view, cx));
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn queued_messages_lost_by_two_stops_return_once(cx: &mut TestAppContext) {
+    let (view, mut played, cx) = tab(vec![listed(false)], cx);
+    queued(&view, &mut played, cx, &["A", "A"]);
+    for _ in 0..2 {
+        view.update(cx, |view, cx| view.stop(cx));
+        played.settle(&view, cx);
+    }
+    assert_eq!(commands(&played, "clear_queue").len(), 2);
+    lose_and_return(&view, &mut played, cx, json!([user("hello")]));
+    assert_eq!(composer_text(&view, cx), "A\n\nA");
+    assert_eq!(warnings(cx), 1);
+}
+
+/// The end of the session is applied before the `clear_queue` in flight
+/// fails.
+#[gpui_kit::test]
+fn queued_messages_being_taken_out_return_when_the_session_ends(cx: &mut TestAppContext) {
+    let (view, mut played, cx) = tab(vec![listed(false)], cx);
+    queued(&view, &mut played, cx, &["A", "B"]);
+    view.update(cx, |view, cx| view.stop(cx));
+    played.settle(&view, cx);
+    played.session.end("The session's agent stopped.".into());
+    let items: Vec<_> = std::iter::from_fn(|| played.items.try_recv().ok()).collect();
+    view.update_in(cx, |view, window, cx| view.handle_batch(items, window, cx));
+    played.settle(&view, cx);
+    assert_eq!(composer_text(&view, cx), "A\n\nB");
+    assert_eq!(warnings(cx), 1);
+}
+
+/// Sent after a switch and before the other conversation is read, an equal
+/// message in it may be an old one.
+#[gpui_kit::test]
+fn a_message_sent_before_a_switched_conversation_is_read_returns(cx: &mut TestAppContext) {
+    let (view, mut played, cx) = tab(vec![listed(false)], cx);
+    view.update(cx, |view, cx| {
+        view.reset_conversation();
+        view.refresh_state(cx);
+    });
+    played.settle(&view, cx);
+    send_text(&view, &mut played, cx, "go");
+    lose_and_return(&view, &mut played, cx, json!([user("hello"), user("go")]));
+    assert_eq!(composer_text(&view, cx), "go");
+    assert_eq!(warnings(cx), 1);
+}

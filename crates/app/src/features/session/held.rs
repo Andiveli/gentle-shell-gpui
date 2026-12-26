@@ -9,6 +9,7 @@
 //! in doubt it comes back.
 
 use anyhow::Result;
+use gentle_core::message_queue::QueuedMessage;
 use gentle_core::transcript::Item;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
@@ -59,6 +60,9 @@ pub(super) struct HeldDraft {
     /// How many equal messages the conversation may show without this one;
     /// `None` when the tab did not know the conversation.
     before: Option<usize>,
+    /// It waits in the agent's queue, and a `clear_queue` on its way may take
+    /// it out.
+    queued: bool,
     /// The connection was lost before the answer.
     lost: bool,
 }
@@ -73,9 +77,31 @@ pub(super) fn unanswered(error: &anyhow::Error) -> bool {
 impl SessionView {
     /// Keep `draft` until the agent answers for `message`, about to be sent.
     pub(super) fn hold(&mut self, message: &str, draft: ComposerDraft) -> u64 {
+        self.hold_as(message, draft, false)
+    }
+
+    /// Keep each of `rows`, the agent's queue as shown, until the agent
+    /// answers the `clear_queue` about to be sent: once out of the queue they
+    /// are nowhere else. One that an earlier `clear_queue` on its way already
+    /// keeps is not kept twice.
+    pub(super) fn hold_queue(&mut self, rows: &[QueuedMessage]) -> Vec<u64> {
+        let queued = self.held.iter().filter(|held| held.queued);
+        let mut kept: Vec<String> = queued.map(|held| held.message.clone()).collect();
+        let mut ids = Vec::new();
+        for row in rows {
+            if let Some(at) = kept.iter().position(|kept| kept == row.text.trim()) {
+                kept.swap_remove(at);
+            } else {
+                ids.push(self.hold_as(&row.text, ComposerDraft::message(&row.text), true));
+            }
+        }
+        ids
+    }
+
+    fn hold_as(&mut self, message: &str, draft: ComposerDraft, queued: bool) -> u64 {
         self.held_seq += 1;
         if let Some(link) = self.link() {
-            let before = self.equal_before(message, draft.images.len());
+            let before = self.equal_before(message, draft.images.len(), queued);
             self.held.push(HeldDraft {
                 id: self.held_seq,
                 draft,
@@ -83,6 +109,7 @@ impl SessionView {
                 sent_to: link.downgrade(),
                 conversation: self.conversation(),
                 before,
+                queued,
                 lost: false,
             });
         }
@@ -99,8 +126,8 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Option<Value> {
         match &result {
-            Ok(_) => self.release(id),
-            Err(error) if unanswered(error) => self.lose(id, cx),
+            Ok(_) => self.release(&[id]),
+            Err(error) if unanswered(error) => self.lose(&[id], cx),
             Err(error) => {
                 let too_large = error.is::<RequestTooLarge>();
                 let notice = if too_large { TOO_LARGE } else { NOT_DELIVERED };
@@ -114,37 +141,22 @@ impl SessionView {
         self.report(result)
     }
 
-    /// Held message `id` needs its draft no more.
-    pub(super) fn release(&mut self, id: u64) {
-        self.held.retain(|held| held.id != id);
+    /// Held messages `ids` need their drafts no more.
+    pub(super) fn release(&mut self, ids: &[u64]) {
+        self.held.retain(|held| !ids.contains(&held.id));
     }
 
-    /// Queued `texts` left the agent's queue in an answer that got lost.
-    pub(super) fn lose_queued(
-        &mut self,
-        texts: Vec<gentle_core::message_queue::QueuedMessage>,
-        cx: &mut Context<Self>,
-    ) {
-        if texts.is_empty() {
-            return;
-        }
-        let text = super::rpc::joined(texts);
-        let id = self.hold(&text, ComposerDraft::message(&text));
-        self.lose(id, cx);
-    }
-
-    /// The answer for held message `id` was lost: it shows as pending until
-    /// the conversation tells.
-    fn lose(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(held) = self.held.iter_mut().find(|held| held.id == id) else {
-            return;
-        };
-        held.lost = true;
-        let shown = self.live.pending.as_ref();
-        if shown.is_none_or(|pending| pending.text != held.message) {
-            let images = held.draft.images.iter().map(|a| a.image.clone()).collect();
-            let base = self.transcript.items.len();
-            self.live.expect_reply(&held.message, images, base, false);
+    /// The answer for held messages `ids` was lost: the last one shows as
+    /// pending until the conversation tells.
+    pub(super) fn lose(&mut self, ids: &[u64], cx: &mut Context<Self>) {
+        for held in self.held.iter_mut().filter(|held| ids.contains(&held.id)) {
+            held.lost = true;
+            let shown = self.live.pending.as_ref();
+            if shown.is_none_or(|pending| pending.text != held.message) {
+                let images = held.draft.images.iter().map(|a| a.image.clone()).collect();
+                let base = self.transcript.items.len();
+                self.live.expect_reply(&held.message, images, base, false);
+            }
         }
         self.settle_held(cx);
     }
@@ -236,14 +248,15 @@ impl SessionView {
     }
 
     /// How many messages equal to `message` the conversation shows or is
-    /// about to: queued, in flight, or accepted and not shown yet. `None`
-    /// when what the tab shows is not all of its live end.
-    fn equal_before(&self, message: &str, images: usize) -> Option<usize> {
-        if !self.conversation_known() || self.history.is_detached() {
+    /// about to: queued, in flight, or accepted and not shown yet. One that
+    /// is itself `queued` counts only those held before it. `None` when what
+    /// the tab shows is not all of its live end, or not read yet.
+    fn equal_before(&self, message: &str, images: usize, queued: bool) -> Option<usize> {
+        if !self.conversation_known() || !self.conversation_read || self.history.is_detached() {
             return None;
         }
         let equal = |text: &str| text.trim() == message.trim();
-        let queue = &self.activity.queue;
+        let queue: &[_] = if queued { &[] } else { &self.activity.queue };
         let accepted = self.live.accepted_unseen(&self.transcript.items);
         Some(
             self.equal_shown(message, images)
