@@ -271,6 +271,8 @@ impl Told {
     /// `title`.
     pub fn details(&self, running: bool, question: Option<(&str, &str)>) -> Value {
         let mut details = Value::Object(self.recent.details(running));
+        // An older server leaves these out without saying so.
+        details["card"] = json!(true);
         details["subagents"] = self.agents.all(running).into();
         if let Some((_, tasks)) = &self.todo {
             details["todo"] = tasks.clone();
@@ -426,6 +428,9 @@ fn checked_dialog(dialog: &Value) -> Option<Value> {
 /// come.
 pub fn checked(details: &Value) -> Value {
     let mut checked = Value::Object(recent::checked(details));
+    if details["card"] == true {
+        checked["card"] = json!(true);
+    }
     let tasks = details["todo"].as_array().into_iter().flatten();
     let tasks: Vec<Value> = tasks
         .filter_map(|task| {

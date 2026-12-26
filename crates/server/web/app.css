@@ -356,7 +356,7 @@ h1:focus { outline: none }
 .subagent-steps .failed > :last-child { color: var(--error) }
 .center-panel .clamped { max-height: 15em; overflow: hidden }
 .center-panel .said { white-space: pre-wrap }
-.center-panel .center-back { justify-self: start; min-width: 44px; max-width: 100% }
+.center-panel .center-back { justify-self: start; min-width: 44px; max-width: 100%; gap: 4px; padding: 0; text-align: left }
 .center-plan { display: grid; gap: var(--gutter); min-width: 0 }
 .center-plan h3 { display: flex; justify-content: space-between; gap: var(--gap); font-size: var(--tab-size) }
 .ask-about { display: grid; gap: 2px; font-size: var(--tab-size); overflow-wrap: anywhere }
@@ -920,6 +920,7 @@ li.done > .ck-row .ck-label { color: var(--muted); text-decoration: line-through
 .thumbs { display: flex; gap: var(--gap); overflow-x: auto; padding: 0 0 var(--gap) }
 .thumbs li { position: relative; flex: none; padding: 6px 6px 0 0 }
 .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--row-radius); display: block; border: 1px solid var(--edge) }
+.center-box-input .thumbs { padding: var(--gutter) var(--gap) 0 }
 .thumbs .doc { display: flex; align-items: center; gap: var(--gap); max-width: 14rem; margin-top: 6px; padding: 0 44px 0 var(--inset); border: 1px solid var(--edge); border-radius: var(--row-radius); background: var(--raised); font-size: var(--tab-size) }
 .dn { display: grid; min-width: 0 }
 .dn b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }

@@ -8238,6 +8238,42 @@ test('pasted files are attached, and the text copied with one still pastes', asy
   assert.deepEqual(attached(), ['notes.zip8 B', 'notes.zip8 B']);
 });
 
+// What was copied on the phone: each item's types; `refused` when it isn't let read.
+function copied(t, ...items) {
+  const read = async () => {
+    if (items[0] === 'refused') throw new DOMException('no', 'NotAllowedError');
+    return items.map((types) => ({ types, getType: async (type) => ({ name: '', type, size: 8 }) }));
+  };
+  Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { read } });
+  t.after(() => { delete globalThis.navigator.clipboard; });
+  return (...others) => { items = others; };
+}
+
+test('a copied image is pasted by its button, and what can’t be is said', async (t) => {
+  const copy = copied(t, ['text/html', 'image/png']);
+  const { root, attached, error, submit, sent } = await filesOf(t);
+  const press = async () => {
+    await buttonNamed(root, 'Paste a copied image').click();
+    await settle();
+  };
+  await press();
+  assert.equal(attached().length, 1);
+  await submit('look');
+  assert.deepEqual(sent, [{ type: 'prompt', message: 'look', images: [pic('image/png', btoa(''))] }]);
+  copy(['text/plain']);
+  await press();
+  assert.match(error(), /no copied image/);
+  copy('refused');
+  await press();
+  assert.match(error(), /didn’t let/);
+  assert.equal(attached().length, 0);
+});
+
+test('where the browser can’t read what was copied there is no paste button', async (t) => {
+  const { root } = await filesOf(t);
+  assert.equal(buttonNamed(root, 'Paste a copied image'), undefined);
+});
+
 test('a message takes up to 15 MB of files: one past it is refused by name and the others stay', async (t) => {
   const { attach, attached, error } = await filesOf(t);
   await attach(doc('a.mov', 10 * MB), doc('b.mov', 5 * MB + 1), doc('c.mov', 5 * MB), { name: 'big.gif', type: 'image/gif', size: MB });
@@ -8853,6 +8889,35 @@ test('Command center: with nobody chosen the text starts a session, and one it c
   assert.equal(c.field().value, 'again');
   assert.match(c.said(), /no agent/);
   await c.write('');
+});
+
+test('Command center: a pasted image goes with its message, to whom it was pasted for, and stays when it isn’t sent', async (t) => {
+  copied(t, ['image/png']);
+  globalThis.FileReader = class { readAsDataURL(file) { this.result = `data:${file.type};base64,AA==`; queueMicrotask(() => this.onload()); } };
+  t.after(() => { delete globalThis.FileReader; });
+  let fail = true;
+  const c = centerOf(t, [boxed([doing('w', 'working', { since: 5 }), doing('f', 'failed'), asks('a', 1)])], (path) => (fail && path === 'api/command' ? answer({ error: 'no agent' }) : null));
+  const images = () => byTag(classed(c.root, 'thumbs')[0], 'LI').length;
+  await c.tap(c.row('w'));
+  await c.tap('Paste a copied image');
+  assert.equal(images(), 1);
+  await c.tap(c.row('f'));
+  assert.equal(images(), 0, 'it is for the other one');
+  await c.tap(c.row('w'));
+  await c.tap('Send');
+  assert.equal(images(), 1);
+  assert.match(c.said(), /no agent/);
+  fail = false;
+  await c.write('look');
+  await c.tap('Send');
+  assert.deepEqual(c.posts.at(-1), ['api/command', { machine: 'm', session: 'w', command: { type: 'prompt', message: 'look', streamingBehavior: 'steer', images: [{ type: 'image', mimeType: 'image/png', data: 'AA==' }] } }]);
+  assert.equal(images(), 0);
+  // A new session takes it along.
+  await c.tap('Close');
+  await c.tap('Paste a copied image');
+  await c.tap('Send');
+  assert.deepEqual(c.posts.slice(-2).map(([path, { command }]) => [path, command?.images?.length]), [['api/open', undefined], ['api/command', 1]]);
+  assert.equal(images(), 0);
 });
 
 test('Command center: a box per machine in the host’s order, quiet ones folded with their counts, and one out of reach says so', async (t) => {
@@ -9635,11 +9700,16 @@ test('Command center: a session’s card says what it was asked, did and said, i
   assert.doesNotMatch(textOf(c.panel()), /Fix the build/);
 });
 
-test('Command center: a card says what isn’t known of a session, and an older server’s says no more than it did', async (t) => {
+test('Command center: a card says what isn’t known of a session, and with an older server that its machine is to be updated', async (t) => {
   const c = centerOf(t, [boxed([doing('w', 'working', { todo: plan })])]);
-  c.details.w = {};
+  c.details.w = { card: true };
   await c.tap(c.row('w'));
   assert.match(textOf(c.panel()), /What it did isn’t known here\./);
+  await c.tap('Close');
+  c.details.w = {};
+  await c.tap(c.row('w'));
+  assert.doesNotMatch(textOf(c.panel()), /isn’t known here/);
+  assert.match(textOf(c.panel()), /Update Gentle Shell on studio to see here what this session was asked, did and said\./);
   assert.deepEqual(parts(c.panel()), ['Its to-do']);
   assert.equal(classed(c.panel(), 'kvs').length, 0);
 });

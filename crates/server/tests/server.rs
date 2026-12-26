@@ -5828,8 +5828,12 @@ impl Told {
 
     fn details(&self) -> Value {
         let path = format!("/api/session-details?machine=this&session={}", self.session);
-        let (status, details) = http((self.port, self.prefix.as_str()), "GET", &path, None, None);
+        let (status, mut details) =
+            http((self.port, self.prefix.as_str()), "GET", &path, None, None);
         assert_eq!(status, 200, "{details}");
+        // It always says that this server tells a session's card.
+        let card = details.as_object_mut().unwrap().remove("card");
+        assert_eq!(card, Some(json!(true)));
         details
     }
 }

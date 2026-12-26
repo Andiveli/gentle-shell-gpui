@@ -565,6 +565,35 @@ async function readImage(file) {
   return { type: 'image', mimeType: type, data: url.slice(url.indexOf(',') + 1), url };
 }
 
+// A button that takes the images copied on this device: a phone's keyboard
+// doesn't paste one in a field of text. `take` gets them, `say` why not.
+// None where the browser can't read what was copied.
+function pasteButton(take, say) {
+  if (!globalThis.navigator?.clipboard?.read) return null;
+  return h('button', { class: 'attach', type: 'button', 'aria-label': ui('paste_image'), onclick: async () => {
+    say('');
+    let copied;
+    try {
+      copied = await navigator.clipboard.read();
+    } catch {
+      return say(ui('paste_refused'));
+    }
+    const typed = copied.map((item) => [item, item.types.find((type) => IMAGE_TYPES.has(type))]).filter(([, type]) => type);
+    if (!typed.length) return say(ui('paste_none'));
+    try {
+      await take(await Promise.all(typed.map(([item, type]) => item.getType(type))));
+    } catch (error) {
+      say(error.message);
+    }
+  } }, icon('paste'));
+}
+const pastedFiles = (event) => [...(event.clipboardData?.items || [])].filter((x) => x.kind === 'file').map((x) => x.getAsFile()).filter(Boolean);
+
+// The image `n` waiting to be sent, and the button that takes it out.
+const imageThumb = (image, n, remove) => h('li', {}, h('img', { src: image.url, alt: `Image ${n}` }),
+  h('button', { class: 'x', type: 'button', 'aria-label': `Remove image ${n}`, onclick: remove }, icon('x')));
+const sentImages = (images) => images.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
+
 // `blob` as a data URL, or an error saying `problem`.
 function dataUrl(blob, problem) {
   return new Promise((resolve, reject) => {
@@ -2293,6 +2322,7 @@ const BACK = 1000;
 const PAIRS = 4;
 // What is written to each session, and to a new one (''), until the page closes.
 const centerDrafts = new Map();
+const centerImages = new Map(); // and the images that go with it
 let centerScreen = null; // the one on screen: what is under way ends there, whichever began it
 let centerSending = false; // a text on its way, so it goes once however often the screen is left
 let centerPlace = null; // where the user chose to start sessions: {machine, root}
@@ -2463,7 +2493,14 @@ export function center(was) {
     centerDrafts.set(draftKey(), input.value);
     pressedAt = -Infinity; // a tap after writing is no second tap
     drawInput();
+  }, onpaste: (event) => {
+    const pasted = pastedFiles(event).filter(({ type }) => IMAGE_TYPES.has(type));
+    if (!pasted.length || purpose() === 'answer') return;
+    if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+    takeImages(pasted).catch((error) => say(error.message, true));
   } });
+  const thumbs = h('ul', { class: 'thumbs', 'aria-label': ui('attachments'), hidden: true });
+  const pasteImage = pasteButton(takeImages, (why) => say(why, true));
   const submit = h('button', { class: 'btn primary small', type: 'button', onclick: () => fresh() && send() });
   const note = h('p', { class: 'center-note', id: 'center-note', role: 'status' });
   const panel = h('section', { class: 'center-panel', hidden: true });
@@ -2487,7 +2524,7 @@ export function center(was) {
   } });
   const scroll = h('div', { class: 'scroll session-scroll' },
     h('h1', { class: 'center-title', tabindex: '-1' }, ui('center_title')),
-    h('div', { class: 'box center-box-input' }, input, h('div', { class: 'ft' }, to, submit)), note, panel, forYou, failed, finding, boxes, air.el);
+    h('div', { class: 'box center-box-input' }, thumbs, input, h('div', { class: 'ft' }, to, pasteImage, submit)), note, panel, forYou, failed, finding, boxes, air.el);
   const main = h('main', { class: 'session-page' },
     h('header', { class: 'topbar' }, h('span', { class: 'session-brand' }, icon('mark'), 'Gentle Shell')), scroll, last, sections.nav);
   screen.replaceChildren(main);
@@ -2795,9 +2832,25 @@ export function center(was) {
     note.textContent = text;
     note.className = `center-note${bad ? ' err' : ''}`;
   }
-  // `text` went to `target`: its draft goes, unless more was written since.
-  function went(target, text) {
+  const imagesFor = (k) => centerImages.get(k) || [];
+  function setImages(k, images) {
+    if (images.length) centerImages.set(k, images);
+    else centerImages.delete(k);
+  }
+  // The images copied go to whom the input writes to as they are asked for.
+  async function takeImages(files) {
+    const k = draftKey();
+    const read = await Promise.all(files.map(readImage));
+    setImages(k, [...imagesFor(k), ...read]);
+    centerScreen?.sent();
+  }
+
+  // `text` and `images` went to `target`: its draft goes, unless more was
+  // written since.
+  function went(target, text, images = []) {
     const k = keyOf(target);
+    setImages(k, imagesFor(k).filter((image) => !images.includes(image)));
+    centerScreen?.sent();
     if ((centerDrafts.get(k) || '').trim() !== text) return;
     centerDrafts.delete(k);
     centerScreen?.sent(k);
@@ -2815,7 +2868,8 @@ export function center(was) {
   async function send() {
     const text = input.value.trim();
     const what = purpose();
-    if (!text || !what || centerSending || own) return;
+    const images = what === 'answer' ? [] : imagesFor(draftKey());
+    if (!(text || images.length) || !what || centerSending || own) return;
     if (what === 'answer') {
       const q = questionOf(chosen);
       return q.req.marks ? sendList(chosen, q, q.req.own, text) : answerWritten(chosen, q, text);
@@ -2839,10 +2893,11 @@ export function center(was) {
         // From here the text is that session's: sent again, it starts no other.
         target = { machine: at.machine.id, session: data.session };
         centerDrafts.set(keyOf(target), text);
-        went(null, text);
+        setImages(keyOf(target), images);
+        went(null, text, images);
       }
-      await request('api/command', { machine: target.machine, session: target.session, command: { type: 'prompt', message, streamingBehavior: 'steer' } });
-      went(target, text);
+      await request('api/command', { machine: target.machine, session: target.session, command: { type: 'prompt', message, streamingBehavior: 'steer', ...(images.length && { images: sentImages(images) }) } });
+      went(target, text, images);
       outcome = [about ? ui('center_subagent_sent', { session: title, name: about.name }) : ui(what === 'start' ? 'center_started' : 'center_sent')];
     } catch (error) {
       let why = refusal(error);
@@ -2852,7 +2907,10 @@ export function center(was) {
           // Its words go to its session, after any already written to it.
           const words = centerDrafts.get(keyOf(target)) || text;
           centerDrafts.delete(keyOf(target));
+          const pictures = imagesFor(keyOf(target));
+          setImages(keyOf(target), []);
           target = { machine: target.machine, session: target.session };
+          setImages(keyOf(target), [...imagesFor(keyOf(target)), ...pictures]);
           centerDrafts.set(keyOf(target), [centerDrafts.get(keyOf(target)), words].filter(Boolean).join('\n'));
           why += ` ${ui('center_subagent_back', { name: about.name, session: title })}`;
         }
@@ -2996,7 +3054,18 @@ export function center(was) {
     input.placeholder = ui(what === 'message' && chosen.agent ? 'center_subagent_write' : hint);
     input.setAttribute('aria-label', chosen ? ui('center_to', { name }) : ui('new_session'));
     submit.textContent = ui(centerSending || own || lists.has(draftKey()) ? 'ask_sending' : what === 'answer' ? 'ask_answer' : 'ask_send');
-    submit.disabled = !input.value.trim() || !what || centerSending || Boolean(own);
+    const images = imagesFor(draftKey());
+    // An answer takes none: they wait for the next message.
+    submit.disabled = !(input.value.trim() || (what !== 'answer' && images.length)) || !what || centerSending || Boolean(own);
+    if (pasteImage) pasteImage.hidden = what === 'answer';
+    if (drawn.get(thumbs) !== images) {
+      drawn.set(thumbs, images);
+      refill(thumbs, images.map((image, at) => imageThumb(image, at + 1, () => {
+        setImages(draftKey(), images.filter((other) => other !== image));
+        drawInput();
+      })));
+      thumbs.hidden = !images.length;
+    }
     show(to, [chosen, name, at?.root, machineName(at?.machine)], () => (chosen
       ? [h('span', { class: 'center-name' }, name),
         h('button', { class: 'iconbtn', type: 'button', 'data-key': 'close', 'aria-label': ui('center_close'), onclick: () => choose(null) }, icon('x'))]
@@ -3199,7 +3268,7 @@ export function center(was) {
       card?.asked && part(ui('center_asked'), askedText(card.asked)),
       card?.steps && part(ui('center_subagent_did'), stepList(card.steps)),
       card?.said && part(ui('center_subagent_said'), saidText(card.said)),
-      nothing && words(ui(details.failed ? 'center_subagent_unread' : 'center_subagent_did_unknown')),
+      nothing && words(details.failed ? ui('center_subagent_unread') : card.card ? ui('center_subagent_did_unknown') : ui('center_card_old', { machine: machineName(machine) })),
       details && !details.over && !details.data && !q && h('p', { class: 'center-line', role: 'status' }, ui('center_subagent_reading')),
       (todo || tasks?.length > 0) && todoPanel(todo || countOf(tasks), tasks),
       (crew || ended?.length > 0) && h('div', { class: 'center-plan' }, h('h3', {}, ui('center_subagents')),
@@ -3320,7 +3389,10 @@ export function center(was) {
   }
   document.addEventListener('visibilitychange', seen);
   centerScreen = {
-    sent(k) { if (k === draftKey()) input.value = ''; },
+    sent(k) {
+      if (k === draftKey()) input.value = '';
+      drawInput();
+    },
     ended(text, bad) {
       say(text, bad);
       input.value = centerDrafts.get(draftKey()) || '';
@@ -4447,7 +4519,7 @@ export function conversation(machineId, sessionId) {
     e.preventDefault();
     send();
   } }, thumbs, h('div', { class: 'box' }, h('label', { class: 'sr', for: 'composer' }, 'Message to the agent'), input,
-    h('div', { class: 'ft' }, attachButton, chips, more, act)), sendError, picker);
+    h('div', { class: 'ft' }, attachButton, pasteButton(attach, (why) => { sendError.textContent = why; }), chips, more, act)), sendError, picker);
 
   const detailsButton = h('button', { class: 'iconbtn', type: 'button', 'aria-label': ui('details_label'), onclick: showDetails }, icon('more'));
   mount.replaceChildren(
@@ -5012,7 +5084,7 @@ export function conversation(machineId, sessionId) {
         const cmd = { type: steer ? 'steer' : 'prompt', message: sending.length ? withFiles(text, sending.map(({ path }) => path)) : text };
         // Nobody tells a page that left whether a turn runs: Pi decides.
         if (left) cmd.streamingBehavior = 'steer';
-        if (sent.length) cmd.images = sent.map(({ type, mimeType, data }) => ({ type, mimeType, data }));
+        if (sent.length) cmd.images = sentImages(sent);
         await command(cmd);
         if (steer && sent.length) c.queuedPhotos = true;
       }
@@ -5335,7 +5407,7 @@ export function conversation(machineId, sessionId) {
   }
 
   function paste(e) {
-    const pasted = [...(e.clipboardData?.items || [])].filter((x) => x.kind === 'file').map((x) => x.getAsFile()).filter(Boolean);
+    const pasted = pastedFiles(e);
     if (!pasted.length) return;
     // Text copied with an image (a page, a sheet) still pastes as text.
     if (!e.clipboardData.getData('text/plain')) e.preventDefault();
@@ -5343,12 +5415,10 @@ export function conversation(machineId, sessionId) {
   }
 
   function drawThumbs() {
-    refill(thumbs, [...images.map((img, i) => h('li', {},
-      h('img', { src: img.url, alt: `Image ${i + 1}` }),
-      h('button', { class: 'x', type: 'button', 'aria-label': `Remove image ${i + 1}`, onclick: () => {
-        images.splice(i, 1);
-        drawThumbs();
-      } }, icon('x')))), ...files.map((file) => h('li', { class: 'doc' },
+    refill(thumbs, [...images.map((img, i) => imageThumb(img, i + 1, () => {
+      images.splice(i, 1);
+      drawThumbs();
+    })), ...files.map((file) => h('li', { class: 'doc' },
       icon('file'),
       h('span', { class: 'dn' }, h('b', { title: file.name }, file.name), h('span', {}, sending.includes(file) ? ui('file_sending') : sizeText(file.size))),
       h('button', { class: 'x', type: 'button', 'aria-label': ui('file_remove', { name: file.name }), onclick: () => {
