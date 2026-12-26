@@ -23,6 +23,7 @@ pub(crate) mod builtins;
 pub mod chat_width;
 mod events;
 mod fork;
+mod held;
 mod history;
 mod identity;
 pub mod input_style;
@@ -231,6 +232,12 @@ pub struct SessionView {
     remote: Option<crate::features::remote::SessionRef>,
     /// The connection to that machine was lost and the tab waits for it.
     reconnecting: bool,
+    /// The attachment whose snapshot the tab shows; `None` until one came.
+    shown_attachment: Option<u64>,
+    /// The messages sent and not accepted yet, in the order sent, and the
+    /// number of the last one (`held.rs`).
+    held: Vec<held::HeldDraft>,
+    held_seq: u64,
     /// Its server last listed the session asleep: no agent of its own runs,
     /// and a message of this tab would start one (`sleep.rs`).
     asleep: bool,
@@ -603,6 +610,9 @@ impl SessionView {
             stream_pace: Default::default(),
             remote: None,
             reconnecting: false,
+            shown_attachment: None,
+            held: Vec::new(),
+            held_seq: 0,
             asleep: false,
             waking: None,
             wake_attempt: 0,
