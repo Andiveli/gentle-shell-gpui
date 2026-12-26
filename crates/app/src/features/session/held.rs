@@ -141,6 +141,16 @@ impl SessionView {
         self.report(result)
     }
 
+    /// The agent refused `text`, sent from outside the composer, and nothing
+    /// else gives it back.
+    pub(crate) fn not_taken(&mut self, text: &str, cx: &mut Context<Self>) {
+        let draft = ComposerDraft::message(text);
+        self.in_window(cx, move |this, window, cx| {
+            this.put_ahead(draft, window, cx);
+            this.toast(Notification::warning(language::text(cx, NOT_DELIVERED)), cx);
+        });
+    }
+
     /// Held messages `ids` need their drafts no more.
     pub(super) fn release(&mut self, ids: &[u64]) {
         self.held.retain(|held| !ids.contains(&held.id));
