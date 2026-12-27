@@ -22,7 +22,22 @@ pub(crate) fn status(installed: bool, recording: bool, transcribing: bool) -> Va
 /// Gentle Shell takes the request `id`.
 #[cfg(unix)]
 pub(crate) fn accepted(id: &str) -> pi_rpc::UiRequest {
-    response(id, json!({"ok": true}))
+    answered(id, json!({"ok": true}))
+}
+
+/// Gentle Shell answers the request `id` with `data`.
+#[cfg(unix)]
+pub(crate) fn answered(id: &str, data: Value) -> pi_rpc::UiRequest {
+    response(id, data)
+}
+
+/// Gentle Shell refuses the request `id`.
+#[cfg(unix)]
+pub(crate) fn refused(id: &str, code: &str) -> pi_rpc::UiRequest {
+    widget(json!({
+        "schema": SCHEMA, "kind": "response", "requestId": id, "ok": false,
+        "error": {"code": code, "message": "no"},
+    }))
 }
 
 pub(crate) fn event(seq: u64, data: Value) -> pi_rpc::UiRequest {

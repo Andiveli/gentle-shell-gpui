@@ -1,11 +1,13 @@
 //! S6: dictating the message. The voice is a session's, which tells the
 //! screen what it hears; its agent is asked as Gentle Shell is.
 
+use gpui_kit::component::WindowExt as _;
+
 use super::traffic::FAR;
 use super::*;
 use crate::features::session::ToggleVoice;
 use crate::features::session::view_tests::voice::{
-    accepted, event as told, final_event, partial_event, status,
+    accepted, answered, event as told, final_event, partial_event, refused, status,
 };
 
 const NONE: &str = "To dictate, open a session on this computer that offers voice.";
@@ -33,6 +35,18 @@ impl Home {
         let (id, asked) = self.asked_voice(n).expect("a request");
         assert_eq!(asked, method);
         self.voice_tells(n, accepted(&id));
+    }
+
+    /// `n`'s Gentle Shell was asked `method`, refuses it with `code`, and
+    /// tells what its voice is at, which it is asked next.
+    #[track_caller]
+    fn refuses_voice(&mut self, n: usize, method: &str, code: &str, then: Value) {
+        let (id, asked) = self.asked_voice(n).expect("a request");
+        assert_eq!(asked, method);
+        self.voice_tells(n, refused(&id, code));
+        let (id, asked) = self.asked_voice(n).expect("a request");
+        assert_eq!(asked, "voice_status");
+        self.voice_tells(n, answered(&id, then));
     }
 
     fn voice_tells(&mut self, n: usize, told: UiRequest) {
@@ -273,6 +287,10 @@ fn the_dictation_ends_with_the_one_that_listens(cx: &mut TestAppContext) {
                 std::thread::sleep(Duration::from_millis(5));
             }
             home.back_home();
+            // What says that the tab closed comes down, in real time, over the
+            // button when it takes two lines.
+            home.cx.update(|window, cx| window.clear_notifications(cx));
+            home.cx.executor().advance_clock(Duration::from_secs(1));
         } else {
             home.keys("enter");
             home.feed(ONE, [Incoming::Exited(Some(1))]);
@@ -330,6 +348,133 @@ fn leaving_stops_the_dictation_and_keeps_it(cx: &mut TestAppContext) {
     home.back_home();
     home.says("No speech was heard");
     assert_eq!(home.message(), "");
+}
+
+/// Left while it records, the microphone closes also when it couldn't stop,
+/// once it is known to go on. What it heard until then stays, unsent. One that
+/// did stop gives its text as ever.
+#[gpui::test]
+fn leaving_closes_a_microphone_that_does_not_stop(cx: &mut TestAppContext) {
+    // One is a voice error, the other is any failure of the request.
+    for code in ["voice_unavailable", "internal"] {
+        for enter in [false, true] {
+            let mut home = Home::new(cx);
+            home.offers_voice(ONE, true);
+            home.target("command-center-target-1");
+            home.types("mine ");
+            home.records(ONE, 3);
+            home.partial(ONE, 4, "hello");
+            if enter {
+                home.keys("enter");
+            }
+            home.at_tab(12);
+            home.refuses_voice(ONE, "voice_stop", code, status(true, true, false));
+            home.takes_voice(ONE, "voice_cancel");
+            assert_eq!(home.asked_voice(ONE), None);
+            home.back_home();
+            assert!(!home.shows("voice-recording-pulse"));
+            assert_eq!(home.message(), "mine hello", "{code} {enter}");
+            assert!(home.sent(TWO, 0).is_empty());
+
+            home.records(ONE, 5);
+            home.partial(ONE, 6, " and");
+            home.at_tab(12);
+            home.refuses_voice(ONE, "voice_stop", code, status(true, false, true));
+            assert_eq!(home.asked_voice(ONE), None, "it did stop");
+            home.whole(ONE, 7, " and more");
+            home.back_home();
+            assert_eq!(home.message(), "mine hello and more");
+        }
+    }
+}
+
+/// What Esc dropped never comes back, also when the microphone couldn't
+/// close. Esc, the button and leaving ask for it again, and what the user
+/// wrote can be sent meanwhile.
+#[gpui::test]
+fn what_esc_dropped_stays_dropped(cx: &mut TestAppContext) {
+    for code in ["voice_unavailable", "internal"] {
+        for again in ["escape", "button", "leaving"] {
+            let mut home = Home::new(cx);
+            home.offers_voice(ONE, true);
+            home.target("command-center-target-1");
+            home.types("mine ");
+            home.records(ONE, 3);
+            home.partial(ONE, 4, "hello");
+            home.keys("escape");
+            home.refuses_voice(ONE, "voice_cancel", code, status(true, true, false));
+            home.partial(ONE, 5, "hello there");
+            assert_eq!(home.message(), "mine ", "{code}");
+            assert!(home.shows("voice-recording-pulse"), "it goes on");
+            match again {
+                "escape" => home.keys("escape"),
+                "button" => home.click("voice-button"),
+                _ => home.at_tab(12),
+            }
+            home.takes_voice(ONE, "voice_cancel");
+            home.back_home();
+            assert!(!home.shows("voice-recording-pulse"), "{again}");
+            assert_eq!(home.message(), "mine ");
+            // Another one is heard as ever.
+            home.records(ONE, 6);
+            home.partial(ONE, 7, "bye");
+            assert_eq!(home.message(), "mine bye");
+        }
+    }
+    let mut home = Home::new(cx);
+    home.offers_voice(ONE, true);
+    home.target("command-center-target-1");
+    home.types("mine");
+    home.records(ONE, 3);
+    home.keys("escape");
+    home.refuses_voice(ONE, "voice_cancel", "internal", status(true, true, false));
+    home.keys("enter");
+    assert_eq!(home.sent(TWO, 1), [json!("mine")]);
+    home.whole(ONE, 4, "hello there");
+    assert_eq!(home.message(), "");
+}
+
+/// Dictated for a new session whose workspace, or machine, is gone by the time
+/// its text is whole, it goes to no other place: it stays, and the screen says
+/// why. Sent again, it goes where the screen says.
+#[gpui::test]
+fn what_is_dictated_for_a_place_that_is_gone_stays(cx: &mut TestAppContext) {
+    const GONE: &str = "The workspace or machine for this new session is gone. \
+        Your message is still here.";
+    let mut home = Home::new(cx);
+    home.offers_voice(THREE, true);
+    assert!(home.talks_to().contains("New session in A"));
+    home.records(THREE, 3);
+    home.keys("enter");
+    home.takes_voice(THREE, "voice_stop");
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        ws.delete_workspace(0, window, cx)
+    });
+    home.whole(THREE, 4, "ship it");
+    home.redraw();
+    assert_eq!((home.tabs(), home.started.get()), (1, 0));
+    assert_eq!(home.message(), "ship it");
+    home.says(GONE);
+    assert!(home.sent(THREE, 0).is_empty());
+    assert!(home.talks_to().contains("New session in B"));
+    home.keys("enter");
+    assert_eq!((home.tabs(), home.message()), (2, String::new()));
+
+    let (mut home, served) = Home::apart(cx);
+    let tabs = home.tabs();
+    home.offers_voice(ONE, true);
+    home.target("command-center-target-new-on-0");
+    home.records(ONE, 3);
+    home.keys("enter");
+    home.takes_voice(ONE, "voice_stop");
+    let machine = served.1.fingerprint.as_str();
+    home.cx
+        .update(|_, cx| crate::features::remote::remove_machine(machine, cx));
+    home.whole(ONE, 4, "ship it");
+    home.redraw();
+    assert!(home.tabs() <= tabs, "nothing starts elsewhere");
+    assert_eq!(home.message(), "ship it");
+    home.says(GONE);
 }
 
 /// Leaving the tab of a session that dictates in its own composer changes

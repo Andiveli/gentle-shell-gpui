@@ -2962,6 +2962,7 @@
   "command_center.sent_answer": "Enviado a “{}”: {}",
   "command_center.still_waits": "Su pregunta sigue esperando tu respuesta.",
   "command_center.refused.new": "No se pudo iniciar una sesión en la carpeta de este espacio de trabajo. Tu mensaje sigue aquí.",
+  "command_center.refused.place_gone": "El espacio de trabajo o la máquina de esta sesión nueva ya no está. Tu mensaje sigue aquí.",
   "command_center.refused.there": "No se pudo iniciar la sesión en {machine}. Tu mensaje sigue aquí. {why}",
   "command_center.refused.started": "La sesión se inició en {machine}, pero no recibió tu mensaje. {why}",
   "command_center.refused.unknown": "La conexión con {machine} terminó antes de saber si la sesión se inició. Mira allí antes de enviarlo otra vez: tu mensaje sigue aquí.",

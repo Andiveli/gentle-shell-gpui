@@ -108,6 +108,9 @@ impl CommandCenter {
         let ends = matches!(voice.stage, Stage::Ending | Stage::Dropped);
         if before == VoicePhase::Idle || !ends {
             agent.update(cx, |agent, cx| agent.lend_voice(cx));
+        } else if before == VoicePhase::Recording && voice.stage == Stage::Dropped {
+            // It goes on when it couldn't be dropped: that is asked again.
+            agent.update(cx, |agent, cx| agent.cancel_voice(cx));
         }
         if before == VoicePhase::Idle {
             let agent = agent.read(cx);
@@ -200,21 +203,19 @@ impl CommandCenter {
         let Some((agent, voice)) = self.lent(cx).zip(self.voice.as_mut()) else {
             return;
         };
-        if voice.stage != Stage::On {
-            return;
-        }
-        match agent.read(cx).voice_phase() {
-            VoicePhase::Recording => {
+        match (agent.read(cx).voice_phase(), voice.stage) {
+            (VoicePhase::Recording, Stage::On) => {
                 if agent.update(cx, |agent, cx| agent.stop_voice(cx)) {
                     voice.stage = Stage::Ending;
                 }
             }
-            // It heard nothing yet.
-            VoicePhase::Starting => {
+            // It heard nothing yet, or nothing the user wants.
+            (VoicePhase::Starting, Stage::On)
+            | (VoicePhase::Starting | VoicePhase::Recording, Stage::Dropped) => {
                 voice.stage = Stage::Dropped;
                 agent.update(cx, |agent, cx| agent.cancel_voice(cx));
             }
-            VoicePhase::Idle | VoicePhase::Transcribing => {}
+            _ => {}
         }
     }
 
@@ -231,9 +232,10 @@ impl CommandCenter {
             return false;
         };
         match (agent.read(cx).voice_phase(), voice.stage) {
-            (VoicePhase::Idle, _) | (VoicePhase::Transcribing, Stage::Dropped) => return false,
+            // Nothing of what was dropped is waited for.
+            (VoicePhase::Idle, _) | (_, Stage::Dropped) => return false,
             // As in a session: it isn't cut before it listens.
-            (VoicePhase::Starting, _) | (_, Stage::Dropped) => return true,
+            (VoicePhase::Starting, _) => return true,
             (VoicePhase::Recording, Stage::On | Stage::Idle) => {
                 if !agent.update(cx, |agent, cx| agent.stop_voice(cx)) {
                     return true;
@@ -255,15 +257,15 @@ impl CommandCenter {
             return;
         };
         cx.notify();
-        let dropped = voice.stage == Stage::Dropped;
+        let was = voice.stage;
+        let dropped = was == Stage::Dropped;
         let failed = told.error.is_some() || told.report.is_some();
-        if failed && !told.over {
+        if failed && !told.over && !dropped {
             // It didn't do what it was asked, which can be asked again.
             voice.stage = Stage::On;
         }
         if told.error.is_some() {
             voice.sends = None;
-            voice.text.remove(&input, window, cx);
         }
         if let Some(partial) = told.partial.clone().filter(|_| !dropped) {
             // Also one found recording after it was given up for lost.
@@ -271,6 +273,19 @@ impl CommandCenter {
                 voice.stage = Stage::On;
             }
             voice.text.write(&input, partial, window, cx);
+        }
+        // Left behind, it didn't stop, and this came since: it goes on. It is
+        // closed without its whole text, and what it heard is the user's.
+        if !self.shows
+            && was == Stage::On
+            && let Some(agent) = voice.lender.upgrade()
+            && agent.read(cx).voice_phase() == VoicePhase::Recording
+        {
+            voice.stage = Stage::Dropped;
+            voice.sends = None;
+            voice.text.detach();
+            agent.update(cx, |agent, cx| agent.cancel_voice(cx));
+            cx.emit(CommandCenterEvent::Unsent);
         }
         let heard = told.transcript.as_ref().filter(|_| !dropped);
         let (silent, truncated) = (

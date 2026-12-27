@@ -264,9 +264,15 @@ impl Workspace {
                     let mut machines = remote::get(cx).into_iter().flat_map(|it| it.machines());
                     at.is_none() && machines.any(|machine| machine.saved.fingerprint == **id)
                 });
-                match machine {
-                    Some(machine) => self.ask_for_folder_there(machine, text, window, cx),
-                    None => self.start_with(text, at.unwrap_or(self.current), window, cx),
+                match (machine, at) {
+                    (Some(machine), _) => self.ask_for_folder_there(machine, text, window, cx),
+                    (None, None) if space.is_some() => {
+                        if let Some((view, _)) = &self.command_center {
+                            let why = language::text(cx, "command_center.refused.place_gone");
+                            view.update(cx, |view, cx| view.refused(why, cx));
+                        }
+                    }
+                    (None, at) => self.start_with(text, at.unwrap_or(self.current), window, cx),
                 }
             }
             CommandCenterEvent::Open(key) => self.open_by_key(key, window, cx),
