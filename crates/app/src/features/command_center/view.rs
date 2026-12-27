@@ -1109,6 +1109,9 @@ impl CommandCenter {
             let label = agent.read(cx).restart_label()?;
             Some((agent.clone(), label))
         });
+        // Its question can be answered, and the rest of it is still to load.
+        let load = (unknown && !self.unreached(&key, cx))
+            .then(|| self.load_button(key.clone(), loaded == Loaded::Loading, cx));
         let actions = self.part(Part::Actions, h_flex(), cx);
         let actions = self
             .settles(actions, cx)
@@ -1124,6 +1127,7 @@ impl CommandCenter {
                         }
                     }))
             }))
+            .children(load)
             .child(self.open_button("command-center-open", key, cx))
             .when(number.is_some(), |row| {
                 let later = language::text(cx, "command_center.later");

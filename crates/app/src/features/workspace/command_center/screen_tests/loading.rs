@@ -238,6 +238,7 @@ fn a_sleeping_session_of_another_machine_loads_or_says_why(cx: &mut TestAppConte
     assert!(home.asked_all(&end, "attach", 0).is_empty(), "woken");
     home.click(LOAD);
     let attached = home.asked_all(&end, "attach", 1);
+    assert_eq!(attached.len(), 1);
     assert_eq!(attached[0]["session"], "far");
     home.says("Loading session…");
     home.click(LOAD);
@@ -250,6 +251,7 @@ fn a_sleeping_session_of_another_machine_loads_or_says_why(cx: &mut TestAppConte
     home.quiet_about("hasn't done anything yet");
     home.click("command-center-restart");
     let attached = home.asked_all(&end, "attach", 1);
+    assert_eq!(attached.len(), 1);
     assert_eq!(attached[0]["session"], "far");
     home.says("Loading session…");
     home.quiet_about("its folder is gone");

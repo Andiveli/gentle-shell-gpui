@@ -106,6 +106,10 @@ fn a_question_shows_and_is_answered_before_its_tab_is_built(cx: &mut TestAppCont
     home.redraw();
     home.quiet_about("Load it to read it here");
     assert!(home.shows("command-center-option-1"));
+    assert!(
+        home.shows("command-center-load"),
+        "the rest of it loads too"
+    );
 
     let details = home.asked(&server, "request");
     assert_eq!(details["command"]["type"], "get_session_details");
