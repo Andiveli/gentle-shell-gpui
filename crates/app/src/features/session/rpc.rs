@@ -1631,6 +1631,7 @@ impl SessionView {
                             // now is a new prompt, never a steer.
                             this.live_transcript().running = false;
                             this.transcript.running = false;
+                            this.live.reply_failed();
                             this.sync_view(cx);
                         }
                         if stopped && send_queued && !queued.is_empty() {
