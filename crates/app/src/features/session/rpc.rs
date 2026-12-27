@@ -11,9 +11,12 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use pi_rpc::PiProcess;
 use pi_rpc::desktop_rpc::{ConfigStore, ConfigWrite, DesktopMethod, ReviewScope, Telemetry};
+use pi_rpc::remote::RequestTooLarge;
 use serde_json::{Value, json};
 
-use super::held::{ComposerDraft, unanswered};
+use super::command_center::Refused;
+use super::held::unanswered;
+use super::message::Message;
 use super::state::desktop::config::Applied as ConfigApplied;
 use super::state::desktop::design::Applied as DesignApplied;
 use super::state::desktop::output::Applied as OutputApplied;
@@ -189,6 +192,16 @@ impl SessionView {
         let unknown =
             self.disconnected(error) || error.to_string() == "gentle-shell exited before answering";
         (!unknown).then(|| format!("{error:#}"))
+    }
+
+    /// [`Self::refusal`] of one from outside, for who sent it. One too large
+    /// never went to the agent.
+    pub(super) fn refused(&self, result: &Result<Value>, cx: &App) -> Option<Refused> {
+        if result.as_ref().is_err_and(|e| e.is::<RequestTooLarge>()) {
+            let why = language::text(cx, "command_center.refused.too_large");
+            return Some(Refused::Unfit(why));
+        }
+        self.refusal(result).map(Refused::Agent)
     }
 
     /// The response data, or `None` with the error shown in the conversation.
@@ -436,22 +449,42 @@ impl SessionView {
     /// recording submits once the commit lands; an empty or failed outcome
     /// removes the provisional, keeps the draft and never submits.
     pub(super) fn apply_voice(&mut self, applied: VoiceApplied, cx: &mut Context<Self>) {
-        if let Some(report) = applied.report {
+        let report = applied.report.map(|report| {
             let words = desktop::voice::Words::read(cx);
-            self.transcript
-                .notice(NoticeLevel::Warning, report.message(&words));
+            report.message(&words)
+        });
+        if let Some(report) = report.clone().filter(|_| !self.voice_lent) {
+            self.transcript.notice(NoticeLevel::Warning, report);
         }
+        let asks = !applied.sends.is_empty();
         self.send_desktop(applied.sends, cx);
         // A gap seen while the voice request was in flight is due now that
         // it settled or rolled back.
         let resync = self.desktop.flush_resync();
         self.send_desktop(resync, cx);
+        if self.voice_lent && asks {
+            // What only goes out tells nothing yet.
+            cx.notify();
+            return;
+        }
+        if self.voice_lent {
+            let error = applied.error.map(super::voice::error_key);
+            cx.emit(SessionEvent::Dictated(super::voice::Dictated {
+                report,
+                error: error.map(|error| language::text(cx, error)),
+                partial: applied.partial,
+                transcript: applied.transcript,
+                over: self.desktop.voice().machine().phase() == VoicePhase::Idle,
+            }));
+            cx.notify();
+            return;
+        }
         if let Some(code) = applied.error {
             let message = language::text(cx, super::voice::error_key(code));
             self.toast(Notification::warning(message), cx);
             // A failed outcome never submits: the provisional leaves and the
             // user's draft stays as it was.
-            if self.voice_send_pending || self.voice_provisional.is_some() {
+            if self.voice_send_pending || !self.voice_provisional.is_none() {
                 self.voice_send_pending = false;
                 self.in_window(cx, |this, window, cx| {
                     this.voice_remove_provisional(window, cx);
@@ -479,7 +512,7 @@ impl SessionView {
                 }
             });
         } else if self.desktop.voice().machine().phase() == VoicePhase::Idle
-            && self.voice_provisional.is_some()
+            && !self.voice_provisional.is_none()
         {
             // Recording ended without a delivery (a cancel, a failure, a
             // reset): the provisional leaves with it.
@@ -1101,15 +1134,20 @@ impl SessionView {
 
     pub(super) fn refresh_state(&mut self, cx: &mut Context<Self>) {
         self.set_model_default(None, cx);
-        self.request(json!({"type": "get_state"}), cx, |this, result, _| {
+        self.request(json!({"type": "get_state"}), cx, |this, result, cx| {
             // The backend's answer names the model (or none): the default
             // shown meanwhile goes, even when it failed.
             this.models.provisional = Provisional::Off;
+            let up = result.is_ok() || this.refusal(&result).is_some();
             if let Some(state) = this.report(result) {
                 let first_record = this.process().and_then(|p| p.first_record());
                 this.backend.startup.state_answered(first_record);
                 this.apply_state(&state);
                 this.session_file = state["sessionFile"].as_str().map(PathBuf::from);
+            }
+            // One with images waited for its model.
+            if up && !this.awaiting_workspace_snapshot && !this.reconnecting {
+                this.run_pending_prompt(cx);
             }
         });
         self.refresh_models(cx);
@@ -1231,6 +1269,13 @@ impl SessionView {
                 conversation_key(session, omitted, &messages[..count]),
             )
         });
+        // A prompt still in flight, and how many times in a row the user had
+        // said it already: the snapshot may have it, and its reply.
+        let in_flight = self.live.pending.take().map(|prompt| {
+            let items = &self.transcript.items;
+            let said = prompt.said_last(&items[..prompt.base().min(items.len())]).0;
+            (prompt, said)
+        });
         if !starting && !continues {
             // Another conversation than the file's: the prompt history goes
             // back to before the file seeded it, for the snapshot's to seed.
@@ -1288,6 +1333,19 @@ impl SessionView {
             self.transcript.resume(all.map_or(&[], Vec::as_slice));
         } else {
             self.transcript.running = false;
+        }
+        if let Some((prompt, said)) = in_flight {
+            let items = &self.transcript.items;
+            let (times, last) = prompt.said_last(items);
+            let has = last.filter(|_| times > said);
+            // In the same conversation Pi may have it in other words (a prompt
+            // template): it is still past what there was.
+            let base = match starting || continues {
+                true => prompt.base().min(items.len()),
+                false => items.len(),
+            };
+            self.live
+                .await_again(prompt, has.unwrap_or(base), has.is_some());
         }
         // The agent behind it may be a new one (its server restarted, or the
         // session woke up), numbering its Desktop events from 1 again: the
@@ -1589,7 +1647,7 @@ impl SessionView {
                     // Out of the queue, they are nowhere else until `abort`
                     // answers.
                     let held = (!queued.is_empty())
-                        .then(|| this.hold(&queued, ComposerDraft::message(&queued)));
+                        .then(|| this.hold(&queued, Message::only_words(&queued)));
                     this.request(json!({"type": "abort"}), cx, move |this, result, cx| {
                         let stopped = this.report(result).is_some();
                         let Some(held) = held else {
@@ -1600,7 +1658,7 @@ impl SessionView {
                             // Pi answers `abort` once its turn has ended, maybe
                             // before this tab has seen that turn end: a new
                             // prompt, never a steer.
-                            let draft = ComposerDraft::message(&queued);
+                            let draft = Message::only_words(&queued);
                             this.send_prompt_as(queued, draft, false, cx);
                         } else {
                             // Not asked to send them, or the turn may still run
@@ -1620,7 +1678,7 @@ impl SessionView {
     /// back without its images: an `[Image #N]` in it shows as `🖼 #N`, so it
     /// is not taken for the draft's own image.
     fn put_ahead_of_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.put_ahead(ComposerDraft::message(text), window, cx);
+        self.put_ahead(Message::only_words(text), window, cx);
     }
 
     /// Edit the queued message `target` (as its row showed it) without
@@ -1632,13 +1690,13 @@ impl SessionView {
     /// texts only: images queued with them are lost. A refused clear leaves
     /// the queue as it was; one whose answer got lost gives the rows' texts
     /// back once the conversation is. Enter sends nothing until the answer,
-    /// so nothing lands ahead of the messages queued again.
+    /// so nothing lands ahead of the messages queued again; a message from
+    /// outside that waited meanwhile goes behind them.
     pub(super) fn edit_queued(
         &mut self,
         target: gentle_core::message_queue::EditTarget,
         cx: &mut Context<Self>,
     ) {
-        use gentle_core::message_queue::{parse, split_for_edit};
         let Some(link) = self.link() else {
             return;
         };
@@ -1657,40 +1715,57 @@ impl SessionView {
             move |this, result, cx| {
                 this.activity.editing = None;
                 if result.as_ref().is_err_and(unanswered) {
+                    // One from outside goes on waiting, for the next connection.
                     this.lose(&rows, cx);
                     this.report(result);
                     return;
                 }
                 this.release(&rows);
-                let Some(data) = this.report(result) else {
-                    // Not after the turn ended: those rows would be stale.
-                    if this.activity.queue.is_empty() && this.transcript.running {
-                        this.activity.queue = shown;
-                        cx.notify();
-                    }
-                    return;
-                };
-                // A stop on its way ends the turn: re-sent messages would
-                // outlive it, so they wait in the composer like a stop's.
-                let running = this.transcript.running && this.live.stopping.is_none();
-                let edit = split_for_edit(&parse(&data), &target, running);
-                for message in edit.requeue {
-                    this.requeue(message, cx);
+                this.queue_cleared(result, target, shown, cx);
+                if !this.awaiting_workspace_snapshot && !this.reconnecting {
+                    this.run_pending_prompt(cx);
                 }
-                if !edit.found {
-                    let gone = language::text(cx, "session.activity.queued_gone");
-                    this.toast(Notification::info(gone), cx);
-                }
-                if edit.composer.is_empty() {
-                    return;
-                }
-                let text = edit.composer.join("\n\n");
-                this.in_window(cx, move |this, window, cx| {
-                    this.put_ahead_of_draft(&text, window, cx);
-                    this.focus_composer(window, cx);
-                });
             },
         );
+    }
+
+    /// The answer to [`Self::edit_queued`]'s `clear_queue`; `shown` are the
+    /// rows it took away.
+    fn queue_cleared(
+        &mut self,
+        result: Result<Value>,
+        target: gentle_core::message_queue::EditTarget,
+        shown: Vec<gentle_core::message_queue::QueuedMessage>,
+        cx: &mut Context<Self>,
+    ) {
+        use gentle_core::message_queue::{parse, split_for_edit};
+        let Some(data) = self.report(result) else {
+            // Not after the turn ended: those rows would be stale.
+            if self.activity.queue.is_empty() && self.transcript.running {
+                self.activity.queue = shown;
+                cx.notify();
+            }
+            return;
+        };
+        // A stop on its way ends the turn: re-sent messages would
+        // outlive it, so they wait in the composer like a stop's.
+        let running = self.transcript.running && self.live.stopping.is_none();
+        let edit = split_for_edit(&parse(&data), &target, running);
+        for message in edit.requeue {
+            self.requeue(message, cx);
+        }
+        if !edit.found {
+            let gone = language::text(cx, "session.activity.queued_gone");
+            self.toast(Notification::info(gone), cx);
+        }
+        if edit.composer.is_empty() {
+            return;
+        }
+        let text = edit.composer.join("\n\n");
+        self.in_window(cx, move |this, window, cx| {
+            this.put_ahead_of_draft(&text, window, cx);
+            this.focus_composer(window, cx);
+        });
     }
 
     /// Whether an edit of a queued message waits for this backend's
@@ -1718,7 +1793,7 @@ impl SessionView {
             QueueKind::FollowUp => "follow_up",
         };
         let text = message.text;
-        let held = self.hold(&text, ComposerDraft::message(&text));
+        let held = self.hold(&text, Message::only_words(&text));
         let command = json!({"type": kind, "message": text});
         self.request(command, cx, move |this, result, cx| {
             this.held_answered(held, result, cx);
@@ -1745,12 +1820,17 @@ impl SessionView {
     pub fn open_session(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let same = self.session_file().as_ref() == Some(&path);
         let command = json!({"type": "switch_session", "sessionPath": path});
-        self.switch(command, same, cx, move |this, switched, _| {
-            if this.backend.pending_session.as_ref() == Some(&path) {
+        self.switch(command, same, cx, move |this, switched, cx| {
+            let resumes = this.backend.pending_session.as_ref() == Some(&path);
+            if resumes {
                 this.backend.pending_session = None;
             }
             if switched {
                 this.session_file = Some(path);
+            } else if resumes && let Some(message) = &this.backend.pending_prompt {
+                // It waited for the session that isn't resumed.
+                let (id, why) = (message.id, language::text(cx, "command_center.moved"));
+                this.deliver(id, Some(why), cx);
             }
         });
     }
@@ -1949,7 +2029,7 @@ impl SessionView {
     }
 
     pub(super) fn send_prompt(&mut self, text: String, cx: &mut Context<Self>) {
-        let draft = ComposerDraft::message(&text);
+        let draft = Message::only_words(&text);
         self.send_prompt_with(text, draft, cx);
     }
 
@@ -1958,7 +2038,7 @@ impl SessionView {
     pub(super) fn send_prompt_with(
         &mut self,
         text: String,
-        draft: ComposerDraft,
+        draft: Message,
         cx: &mut Context<Self>,
     ) {
         let steer = self.transcript.running;
@@ -1969,11 +2049,11 @@ impl SessionView {
     fn send_prompt_as(
         &mut self,
         text: String,
-        draft: ComposerDraft,
+        draft: Message,
         steer: bool,
         cx: &mut Context<Self>,
     ) {
-        let images = draft.images.clone();
+        let images = draft.attached.images.clone();
         let held = self.hold(&text, draft);
         let command = attachments::prompt_command(&text, &images, steer);
         for image in &images {
@@ -1989,6 +2069,7 @@ impl SessionView {
             let idle = !self.busy();
             self.live
                 .expect_reply(&text, shown, self.transcript.items.len(), idle);
+            self.sync_chrome(cx);
         }
         // An extension command may answer with notices: gather them.
         let capture = text.trim_start().starts_with('/').then(|| {
@@ -1999,16 +2080,16 @@ impl SessionView {
             self.capture = Some(builtins::Capture::new(self.capture_seq, &text));
             self.capture_seq
         });
-        let outside = std::mem::take(&mut self.from_outside).then_some(text);
+        let outside = self.from_outside.take();
         self.request(command, cx, move |this, result, cx| {
             let lost = result.as_ref().is_err_and(unanswered);
-            if let Some(text) = outside {
-                let refused = this.refusal(&result);
+            if let Some(message) = outside {
+                let refused = this.refused(&result, cx);
                 if refused.is_some() {
                     // It goes back to where it was written.
                     this.release(&[held]);
                 }
-                cx.emit(SessionEvent::Settled { text, refused });
+                cx.emit(SessionEvent::Settled { message, refused });
             }
             let reply = this.held_answered(held, result, cx);
             // A command that answered on its own started no conversation.

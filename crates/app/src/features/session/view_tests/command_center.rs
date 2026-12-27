@@ -19,6 +19,12 @@ use crate::features::session::SessionEvent;
 use crate::features::session::command_center::{NotTaken, QuestionKind, SubagentState, Taken};
 use crate::features::session::state::desktop::sections::QUESTION_GRACE;
 use crate::features::session::state::{BackendStatus, Preload};
+#[cfg(unix)]
+use crate::features::session::{
+    attachments::{AttachedFile, Attachment},
+    command_center::Refused,
+    message::{Attached, Message},
+};
 
 fn select(options: &[&str]) -> UiMethod {
     UiMethod::Select {
@@ -671,6 +677,333 @@ fn a_message_goes_as_the_composer_sends_it(cx: &mut TestAppContext) {
     assert_eq!(sent[2]["command"], "ls");
 }
 
+#[cfg(unix)]
+fn with_image(text: &str) -> Message {
+    let image = Attachment::from_bytes("a.png", super::PNG.to_vec()).unwrap();
+    let attached = Attached {
+        images: vec![image],
+        ..Attached::default()
+    };
+    Message::new(text, attached)
+}
+
+/// Which model an agent has is known once it is up: a message with images
+/// that waited for it goes when it takes them, and else comes back.
+#[cfg(unix)]
+#[gpui::test]
+fn images_wait_until_the_model_is_known(cx: &mut TestAppContext) {
+    for (input, goes) in [(json!(["text", "image"]), true), (json!(["text"]), false)] {
+        let (view, cx) = tab(cx);
+        let settled = Rc::new(RefCell::new(Vec::new()));
+        let told = settled.clone();
+        let _told = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if let SessionEvent::Settled { refused, .. } = event {
+                    told.borrow_mut().push(refused.clone());
+                }
+            })
+        });
+        let taken = view.update_in(cx, |view, window, cx| {
+            view.send_message(with_image("[Image #1]"), window, cx)
+        });
+        assert_eq!(taken, Ok(Taken::OnceUp));
+        let backend = Backend::start(&view, cx);
+        let state = json!({"model": {"id": "m", "name": "Blind", "input": input}});
+        std::fs::write(backend.dir.join("state.json"), state.to_string()).unwrap();
+        view.update(cx, |view, cx| view.workspace_linked(cx));
+        backend.settle(&view, cx, |read| {
+            read.iter().any(|kind| kind == "get_state")
+        });
+        // What its answer sent was read too.
+        backend.settle(&view, cx, |_| true);
+        let sent = read_commands(&backend).into_iter();
+        let sent: Vec<_> = sent.filter(|c| c["message"] == "[Image #1]").collect();
+        assert_eq!(sent.len(), usize::from(goes), "{sent:?}");
+        let waits = view.read_with(cx, |view, _| view.waiting_text().is_some());
+        assert!(!waits, "goes: {goes}");
+        match (goes, &settled.borrow()[..]) {
+            (true, [None]) => {}
+            (false, [Some(Refused::Unfit(why))]) => {
+                assert!(why.starts_with("Blind does not accept images."), "{why}")
+            }
+            (_, told) => panic!("{told:?}"),
+        }
+        backend.stop(&view, cx);
+    }
+}
+
+/// What the view told of the messages it was given: the id of each, and why it
+/// didn't go.
+#[cfg(unix)]
+type Told = Rc<RefCell<Vec<(u64, Option<Refused>)>>>;
+
+#[cfg(unix)]
+fn settled(
+    view: &Entity<SessionView>,
+    cx: &mut VisualTestContext,
+) -> (Told, gpui_kit::Subscription) {
+    let settled = Told::default();
+    let told = settled.clone();
+    let telling = cx.update(|_, cx| {
+        cx.subscribe(view, move |_, event, _| {
+            if let SessionEvent::Settled { message, refused } = event {
+                told.borrow_mut().push((message.id, refused.clone()));
+            }
+        })
+    });
+    (settled, telling)
+}
+
+#[cfg(unix)]
+const MOVED: &str = "Its tab shows another conversation now.";
+
+/// `told` is only of `message`, which came back because `why`.
+#[cfg(unix)]
+#[track_caller]
+fn came_back(told: &Told, message: u64, why: &str) {
+    match &told.borrow()[..] {
+        [(id, Some(Refused::Unfit(told)))] if *id == message => {
+            assert!(told.starts_with(why), "{told}")
+        }
+        told => panic!("{told:?}"),
+    }
+}
+
+/// The tab goes on to another conversation while a message waits, for its files
+/// or for the model of its agent: it goes to nobody, and comes back.
+#[cfg(unix)]
+#[gpui::test]
+fn a_message_goes_only_to_the_conversation_it_was_for(cx: &mut TestAppContext) {
+    for for_files in [true, false] {
+        let (view, cx) = tab(cx);
+        let (told, _telling) = settled(&view, cx);
+        let message = match for_files {
+            true => with_file("read"),
+            false => with_image("read [Image #1]"),
+        };
+        let id = message.id;
+        let up = for_files.then(|| Backend::start(&view, cx));
+        view.update_in(cx, |view, window, cx| {
+            view.send_message(message, window, cx).unwrap();
+        });
+        let backend = up.unwrap_or_else(|| Backend::start(&view, cx));
+        view.update_in(cx, |view, window, cx| {
+            if !for_files {
+                view.workspace_linked(cx);
+            }
+            view.new_session(window, cx);
+        });
+        backend.settle(&view, cx, |read| read.contains(&"new_session".into()));
+        backend.settle(&view, cx, |_| true);
+        let sent = read_commands(&backend).into_iter();
+        let sent: Vec<_> = sent.filter(|it| it["type"] == "prompt").collect();
+        assert!(sent.is_empty(), "files: {for_files}, {sent:?}");
+        came_back(&told, id, MOVED);
+        assert!(!view.read_with(cx, |view, _| view.holds_message()));
+        backend.stop(&view, cx);
+    }
+}
+
+/// With a session to resume, the model that takes the images or doesn't is that
+/// one's, not the one of the blank session its agent starts in.
+#[cfg(unix)]
+#[gpui::test]
+fn images_wait_for_the_model_of_the_session_to_resume(cx: &mut TestAppContext) {
+    for goes in [true, false] {
+        let (view, cx) = tab(cx);
+        let (told, _telling) = settled(&view, cx);
+        let message = with_image("[Image #1]");
+        let id = message.id;
+        view.update_in(cx, |view, window, cx| {
+            view.send_message(message, window, cx).unwrap();
+        });
+        let backend = Backend::start(&view, cx);
+        let model = |name: &str, images: bool| {
+            let input = if images {
+                json!(["text", "image"])
+            } else {
+                json!(["text"])
+            };
+            let state = json!({"model": {"id": name, "name": name, "input": input}});
+            std::fs::write(backend.dir.join("state.json"), state.to_string()).unwrap();
+        };
+        model("Blank", !goes);
+        view.update(cx, |view, cx| {
+            view.backend.pending_session = Some("saved.jsonl".into());
+            view.workspace_linked(cx);
+        });
+        // Nothing it answered is read here until it has the switch.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !backend.read().contains(&"switch_session".into()) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        model("Resumed", goes);
+        let asked = |read: &[String]| read.iter().filter(|kind| *kind == "get_state").count();
+        backend.settle(&view, cx, |read| asked(read) > 1);
+        backend.settle(&view, cx, |_| true);
+        let sent = read_commands(&backend).into_iter();
+        let sent = sent.filter(|it| it["type"] == "prompt").count();
+        assert_eq!(sent, usize::from(goes));
+        match goes {
+            true => assert_eq!(*told.borrow(), [(id, None)]),
+            false => came_back(&told, id, "Resumed does not accept images."),
+        }
+        backend.stop(&view, cx);
+    }
+}
+
+#[cfg(unix)]
+fn with_file(text: &str) -> Message {
+    let path = std::env::current_exe().unwrap();
+    let file = AttachedFile {
+        name: "app".into(),
+        canonical: path.clone(),
+        path,
+        bytes: 1,
+    };
+    let attached = Attached {
+        files: vec![file],
+        ..Attached::default()
+    };
+    Message::new(text, attached)
+}
+
+/// Taken back while its files are looked for, as the Command center does when
+/// it sees that its agent ended, it isn't told again. While its connection is
+/// lost it goes on waiting.
+#[cfg(unix)]
+#[gpui::test]
+fn a_message_taken_back_is_not_told_again(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let backend = Backend::start(&view, cx);
+    let (told, _telling) = settled(&view, cx);
+    let up = view.update_in(cx, |view, window, cx| {
+        view.send_message(with_file("read"), window, cx).unwrap();
+        let up = std::mem::replace(&mut view.backend.status, BackendStatus::Exited(None));
+        assert_eq!(view.take_waiting_message().unwrap().text, "read");
+        up
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        assert!(!view.holds_message());
+        view.backend.status = up;
+        view.send_message(with_file("again"), window, cx).unwrap();
+        view.reconnecting = true;
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |view, _| view.waiting_text().map(str::to_string)),
+        Some("again".into())
+    );
+    assert!(told.borrow().is_empty());
+    backend.stop(&view, cx);
+}
+
+/// The files of a message are found while an edit of a queued one waits for its
+/// answer: the message waits too, and goes once, behind what the edit queues
+/// again, however the edit ends.
+#[cfg(unix)]
+#[gpui::test]
+fn a_message_waits_for_the_edit_of_a_queued_one(cx: &mut TestAppContext) {
+    use gentle_core::message_queue::{EditTarget, parse};
+    for end in ["answered", "refused", "replaced", "stopped"] {
+        let (view, cx) = super::running_tab_with_escape(cx);
+        let mut backend = Backend::start(&view, cx);
+        let (told, _telling) = settled(&view, cx);
+        // The agent answers `clear_queue` once the test writes the answer here.
+        let answer = backend.dir.join("queue.json");
+        let made = std::process::Command::new("mkfifo").arg(&answer).status();
+        assert!(made.unwrap().success());
+        let queue = json!({"steering": ["A", "B"]});
+        let message = with_file("read");
+        let id = message.id;
+        view.update_in(cx, |view, window, cx| {
+            view.send_message(message, window, cx).unwrap();
+            view.activity.queue = parse(&queue);
+            let target = EditTarget::at(&view.activity.queue, 0).unwrap();
+            view.edit_queued(target, cx);
+        });
+        cx.run_until_parked();
+        let waits = view.read_with(cx, |view, _| view.holds_message());
+        assert!(waits && told.borrow().is_empty(), "{end}");
+
+        match end {
+            "answered" => std::fs::write(&answer, queue.to_string()).unwrap(),
+            "refused" => {
+                let no = r#"{},"success":false,"error":"no""#;
+                std::fs::write(&answer, no).unwrap();
+            }
+            "replaced" => {
+                let old = view.read_with(cx, |view, _| view.process()).unwrap();
+                let before = std::mem::replace(&mut backend, Backend::start(&view, cx));
+                std::fs::write(&answer, queue.to_string()).unwrap();
+                view.update(cx, |view, cx| view.workspace_linked(cx));
+                old.shutdown(Duration::ZERO);
+                let _ = std::fs::remove_dir_all(&before.dir);
+            }
+            _ => {
+                view.update(cx, |view, cx| view.stop(cx));
+                std::fs::write(&answer, queue.to_string()).unwrap();
+                // The stop asks for the queue too, by then empty. Answered once
+                // the agent read that, so done with the first answer.
+                let asked =
+                    |read: Vec<String>| read.iter().filter(|it| *it == "clear_queue").count();
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while asked(backend.read()) < 2 {
+                    assert!(std::time::Instant::now() < deadline, "the stop never asked");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::fs::write(&answer, "{}").unwrap();
+                backend.settle(&view, cx, |read| read.contains(&"abort".into()));
+            }
+        }
+        backend.settle(&view, cx, |read| read.contains(&"prompt".into()));
+        backend.settle(&view, cx, |_| true);
+        let sent = super::queue_commands(&backend).into_iter();
+        let sent: Vec<_> = sent
+            .map(|(kind, text)| {
+                let text = text.as_str().unwrap_or_default().lines().next();
+                let text = text.unwrap_or_default();
+                format!("{} {text}", kind.as_str().unwrap())
+            })
+            .filter(|it| !matches!(it.as_str(), "clear_queue " | "abort "))
+            .collect();
+        match end {
+            "answered" => assert_eq!(sent, ["steer B", "prompt read"]),
+            _ => assert_eq!(sent, ["prompt read"], "{end}"),
+        }
+        assert_eq!(*told.borrow(), [(id, None)], "{end}");
+        assert!(!view.read_with(cx, |view, _| view.holds_message()));
+        backend.stop(&view, cx);
+    }
+}
+
+/// Its agent stops while the files of a message are looked for: the message
+/// comes back, once, and nothing of it waits.
+#[cfg(unix)]
+#[gpui::test]
+fn a_message_waits_while_its_files_are_looked_for(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let backend = Backend::start(&view, cx);
+    let (told, _telling) = settled(&view, cx);
+    let message = with_file("read");
+    let id = message.id;
+    let up = view.update_in(cx, |view, window, cx| {
+        let sent = view.send_message(message, window, cx);
+        assert_eq!(sent, Ok(Taken::Now));
+        assert_eq!(view.waiting_text(), Some("read"));
+        std::mem::replace(&mut view.backend.status, BackendStatus::Exited(None))
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        assert_eq!(view.waiting_text(), None);
+        view.backend.status = up;
+    });
+    came_back(&told, id, "Its agent isn't running.");
+    backend.stop(&view, cx);
+}
+
 /// A session still starting keeps the message for when it is up, one at a
 /// time; one that stopped, or whose folder is gone, takes none.
 #[gpui::test]
@@ -679,10 +1012,10 @@ fn a_message_waits_for_the_start_or_is_refused(cx: &mut TestAppContext) {
     view.update_in(cx, |view, window, cx| {
         let first = view.send_message("first", window, cx);
         assert_eq!(first, Ok(Taken::OnceUp));
-        assert_eq!(view.backend.pending_prompt.as_deref(), Some("first"));
+        assert_eq!(view.waiting_text(), Some("first"));
         let second = view.send_message("second", window, cx);
         assert_eq!(second, Err(NotTaken::OneWaits));
-        assert_eq!(view.backend.pending_prompt.take().as_deref(), Some("first"));
+        assert_eq!(view.take_waiting_message().unwrap().text, "first");
 
         for status in [
             BackendStatus::Exited(None),
@@ -692,7 +1025,7 @@ fn a_message_waits_for_the_start_or_is_refused(cx: &mut TestAppContext) {
             view.backend.status = status;
             let sent = view.send_message("hello", window, cx);
             assert_eq!(sent, Err(NotTaken::Stopped));
-            assert_eq!(view.backend.pending_prompt, None);
+            assert_eq!(view.waiting_text(), None);
         }
 
         // Not started: its start says at once that the folder is gone.
@@ -701,7 +1034,7 @@ fn a_message_waits_for_the_start_or_is_refused(cx: &mut TestAppContext) {
         let sent = view.send_message("hello", window, cx);
         assert_eq!(sent, Err(NotTaken::Stopped));
         assert!(view.backend.started);
-        assert_eq!(view.backend.pending_prompt, None);
+        assert_eq!(view.waiting_text(), None);
     });
 }
 
@@ -775,7 +1108,7 @@ fn a_shell_message_without_a_command_is_refused(cx: &mut TestAppContext) {
                 let sent = view.send_message(text, window, cx);
                 assert_eq!(sent, Err(NotTaken::Empty), "{text:?}");
             }
-            assert_eq!(view.backend.pending_prompt, None);
+            assert_eq!(view.waiting_text(), None);
         });
     };
     refused(cx);
@@ -810,7 +1143,7 @@ fn a_message_waits_for_the_workspaces_first_snapshot(cx: &mut TestAppContext) {
         view.awaiting_workspace_snapshot = true;
         let sent = view.send_message("hello", window, cx);
         assert_eq!(sent, Ok(Taken::OnceUp));
-        assert_eq!(view.backend.pending_prompt.as_deref(), Some("hello"));
+        assert_eq!(view.waiting_text(), Some("hello"));
     });
     let prompts = |cx: &mut VisualTestContext| {
         backend.settle(&view, cx, |_| true);

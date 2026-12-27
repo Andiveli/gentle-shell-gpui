@@ -10,7 +10,9 @@ use pi_rpc::remote::relay as wire;
 use serde_json::{Value, json};
 
 use super::super::SessionView;
-use super::super::attachments::{AttachedFile, Attachment, Loaded};
+use super::super::attach::Tile;
+use super::super::attachments::{AttachedFile, Attachment, Loaded, PastedText};
+use super::super::message::{Attached, Message};
 use super::sleep::{Played, SESSION, attachment, listed, pair, tab};
 use super::{JPEG, PNG, composer_text, composer_tokens, type_text, warnings};
 
@@ -207,6 +209,82 @@ fn a_message_the_agent_received_before_the_loss_does_not_return(cx: &mut TestApp
     assert_eq!(commands(&played, "prompt").len(), 1);
 }
 
+/// What Pi writes under a message for an image it made smaller.
+const SHRUNK: &str = "[Image: original 3000x2000, displayed at 2000x1333. \
+    Multiply coordinates by 1.50 to map to original image.]";
+
+/// Pi adds a note to the message for each image it makes smaller, or leaves
+/// out: with them it is still the one that was sent, and the one before it is
+/// still another one.
+#[gpui_kit::test]
+fn a_message_whose_images_pi_changed_does_not_return(cx: &mut TestAppContext) {
+    let left_out = "[Image omitted: could not be resized below the inline image size limit.]";
+    for (notes, kept) in [
+        (format!("{SHRUNK}\n{SHRUNK}"), 2),
+        (SHRUNK.to_string(), 2),
+        (format!("{SHRUNK}\n{left_out}"), 1),
+    ] {
+        let (view, mut played, cx) = tab(vec![listed(false)], cx);
+        let look = |played: &mut Played, cx: &mut VisualTestContext| {
+            type_text(&view, cx, "look ");
+            attach(&view, cx, Loaded::Image(image(PNG)));
+            attach(&view, cx, Loaded::Image(image(JPEG)));
+            send(&view, played, cx);
+        };
+        look(&mut played, cx);
+        let sent = commands(&played, "prompt").pop().unwrap().1;
+        let text = format!("{}\n\n{notes}", sent["message"].as_str().unwrap());
+        let mut content = vec![json!({"type": "text", "text": text})];
+        content.extend_from_slice(&sent["images"].as_array().unwrap()[..kept]);
+        let conversation = json!([user("hello"), {"role": "user", "content": content}]);
+        lose_and_return(&view, &mut played, cx, conversation.clone());
+        assert_eq!(composer_text(&view, cx), "", "{notes}");
+        assert_eq!((images(&view, cx), warnings(cx)), (0, 0));
+
+        look(&mut played, cx);
+        lose_and_return(&view, &mut played, cx, conversation);
+        assert_eq!(composer_text(&view, cx), "[Image #1] [Image #2] look ");
+        assert_eq!((images(&view, cx), warnings(cx)), (2, 1));
+    }
+}
+
+/// In a message with no images those words are the user's.
+#[gpui_kit::test]
+fn the_words_of_a_note_without_images_are_text(cx: &mut TestAppContext) {
+    let (view, mut played, cx) = tab(vec![listed(false)], cx);
+    send_text(&view, &mut played, cx, "look");
+    let other = user(&format!("look\n\n{SHRUNK}"));
+    lose_and_return(&view, &mut played, cx, json!([user("hello"), other]));
+    assert_eq!(composer_text(&view, cx), "look");
+    assert_eq!(warnings(cx), 1);
+}
+
+/// One the Command center gave the tab, which nobody knows whether it arrived,
+/// is in its tab whole, as any other.
+#[gpui_kit::test]
+fn a_message_from_outside_lost_in_flight_returns_whole(cx: &mut TestAppContext) {
+    let (view, mut played, cx) = tab(vec![listed(false)], cx);
+    let pasted = "line\n".repeat(20);
+    let attached = Attached {
+        images: vec![image(PNG)],
+        files: Vec::new(),
+        pasted: vec![PastedText::new(pasted.clone())],
+    };
+    let message = Message::new("look [Image #1] [Pasted text #1]", attached);
+    view.update_in(cx, |view, window, cx| {
+        view.send_message(message, window, cx).unwrap();
+    });
+    played.settle(&view, cx);
+    assert_eq!(commands(&played, "prompt").len(), 1);
+    lose_and_return(&view, &mut played, cx, json!([user("hello")]));
+    assert_eq!(composer_text(&view, cx), "look [Image #1] [Pasted text #1]");
+    assert_eq!(images(&view, cx), 1);
+    view.read_with(cx, |view, _| assert_eq!(view.pasted[0].text, pasted));
+    assert_eq!(composer_tokens(&view, cx).len(), 2, "chips again");
+    assert_eq!(warnings(cx), 1);
+    assert_eq!(commands(&played, "prompt").len(), 1, "never sent again");
+}
+
 #[gpui_kit::test]
 fn a_message_the_agent_refuses_returns_at_once(cx: &mut TestAppContext) {
     let (view, mut played, cx) = tab(vec![listed(false)], cx);
@@ -239,7 +317,9 @@ fn a_message_over_the_line_limit_is_not_sent_and_the_connection_goes_on(cx: &mut
     assert_eq!(warnings(cx), 1);
     assert!(errors(&view, cx).is_empty(), "the notice says it");
 
-    view.update_in(cx, |view, window, cx| view.remove_attachment(0, window, cx));
+    view.update_in(cx, |view, window, cx| {
+        view.remove_tile(Tile::Image(0), window, cx)
+    });
     send(&view, &mut played, cx);
     assert_eq!(commands(&played, "prompt").len(), 1, "still connected");
 }
@@ -365,7 +445,9 @@ fn a_snapshot_that_comes_before_the_failure_settles_it_too(cx: &mut TestAppConte
         view.update_in(cx, |view, window, cx| {
             view.handle_batch(items, window, cx);
             assert!(!view.reconnecting());
-            assert!(view.live.pending.is_some(), "not settled yet");
+            assert_eq!(view.held.len(), 1, "not settled yet");
+            // One the conversation shows, with no turn, is no longer pending.
+            assert_eq!(view.live.pending.is_some(), !arrived);
         });
         played.settle(&view, cx);
         assert_eq!(composer_text(&view, cx), left);

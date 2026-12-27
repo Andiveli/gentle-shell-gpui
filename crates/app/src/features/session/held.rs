@@ -9,6 +9,7 @@
 //! in doubt it comes back.
 
 use anyhow::Result;
+use gentle_core::attachments::is_sent;
 use gentle_core::message_queue::QueuedMessage;
 use gentle_core::transcript::Item;
 use gpui_kit::component::notification::Notification;
@@ -17,7 +18,7 @@ use pi_rpc::remote::RequestTooLarge;
 use serde_json::{Value, json};
 
 use super::SessionView;
-use super::attachments::{self, AttachedFile, Attachment, PastedText};
+use super::message::Message;
 use super::state::{Link, WeakLink};
 use crate::shared::language;
 
@@ -28,31 +29,11 @@ const NOT_DELIVERED: &str = "session.submit.not_delivered";
 /// Nobody knows whether the agent got it.
 const MAYBE_DELIVERED: &str = "session.submit.maybe_delivered";
 
-/// What the composer held for a message: its text as typed, tokens included,
-/// and what waited beside it.
-#[derive(Default)]
-pub(super) struct ComposerDraft {
-    pub(super) text: String,
-    pub(super) pasted: Vec<PastedText>,
-    pub(super) images: Vec<Attachment>,
-    pub(super) files: Vec<AttachedFile>,
-}
-
-impl ComposerDraft {
-    /// The draft of a `message` the composer did not write (or Pi gave back,
-    /// without its images): an `[Image #N]` in it stands for no attachment.
-    pub(super) fn message(message: &str) -> Self {
-        Self {
-            text: attachments::chip_text(message),
-            ..Self::default()
-        }
-    }
-}
-
 /// A message sent whose answer has not come.
 pub(super) struct HeldDraft {
     id: u64,
-    draft: ComposerDraft,
+    /// As it was written.
+    draft: Message,
     /// The message as sent.
     message: String,
     sent_to: WeakLink,
@@ -76,7 +57,7 @@ pub(super) fn unanswered(error: &anyhow::Error) -> bool {
 
 impl SessionView {
     /// Keep `draft` until the agent answers for `message`, about to be sent.
-    pub(super) fn hold(&mut self, message: &str, draft: ComposerDraft) -> u64 {
+    pub(super) fn hold(&mut self, message: &str, draft: Message) -> u64 {
         self.hold_as(message, draft, false)
     }
 
@@ -92,16 +73,16 @@ impl SessionView {
             if let Some(at) = kept.iter().position(|kept| kept == row.text.trim()) {
                 kept.swap_remove(at);
             } else {
-                ids.push(self.hold_as(&row.text, ComposerDraft::message(&row.text), true));
+                ids.push(self.hold_as(&row.text, Message::only_words(&row.text), true));
             }
         }
         ids
     }
 
-    fn hold_as(&mut self, message: &str, draft: ComposerDraft, queued: bool) -> u64 {
+    fn hold_as(&mut self, message: &str, draft: Message, queued: bool) -> u64 {
         self.held_seq += 1;
         if let Some(link) = self.link() {
-            let before = self.equal_before(message, draft.images.len(), queued);
+            let before = self.equal_before(message, draft.attached.images.len(), queued);
             self.held.push(HeldDraft {
                 id: self.held_seq,
                 draft,
@@ -141,12 +122,11 @@ impl SessionView {
         self.report(result)
     }
 
-    /// The agent refused `text`, sent from outside the composer, and nothing
-    /// else gives it back.
-    pub(crate) fn not_taken(&mut self, text: &str, cx: &mut Context<Self>) {
-        let draft = ComposerDraft::message(text);
+    /// `message`, sent from outside the composer, didn't go, and nothing else
+    /// gives it back.
+    pub(crate) fn not_taken(&mut self, message: Message, cx: &mut Context<Self>) {
         self.in_window(cx, move |this, window, cx| {
-            this.put_ahead(draft, window, cx);
+            this.put_ahead(message, window, cx);
             this.toast(Notification::warning(language::text(cx, NOT_DELIVERED)), cx);
         });
     }
@@ -163,7 +143,8 @@ impl SessionView {
             held.lost = true;
             let shown = self.live.pending.as_ref();
             if shown.is_none_or(|pending| pending.text != held.message) {
-                let images = held.draft.images.iter().map(|a| a.image.clone()).collect();
+                let images = held.draft.attached.images.iter();
+                let images = images.map(|a| a.image.clone()).collect();
                 let base = self.transcript.items.len();
                 self.live.expect_reply(&held.message, images, base, false);
             }
@@ -244,15 +225,15 @@ impl SessionView {
     fn arrived(&self, held: &HeldDraft) -> bool {
         held.conversation == self.conversation()
             && held.before.is_some_and(|before| {
-                self.equal_shown(&held.message, held.draft.images.len()) > before
+                self.equal_shown(&held.message, held.draft.attached.images.len()) > before
             })
     }
 
-    /// The user messages shown that say `message` with as many images.
+    /// The user messages shown that say `message` with its images, `count`.
     fn equal_shown(&self, message: &str, count: usize) -> usize {
         let equal = |item: &&Item| {
             matches!(item, Item::User { text, images }
-                if text.trim() == message.trim() && images.len() == count)
+                if is_sent(text, images.len(), message, count))
         };
         self.transcript.items.iter().filter(equal).count()
     }

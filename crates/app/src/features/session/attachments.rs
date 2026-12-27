@@ -23,7 +23,7 @@ use gentle_core::transcript::{UserImage, image_key};
 pub use gentle_core::attachments::{
     AttachedFile, Kind, PastedText, Rejection, chip_text, expand, file_name, find_tokens,
     human_size, is_long_paste, missing_files, needs_lead, present, rejection_warning, remove_token,
-    renumber, split_files, summary, token, unprintable, with_files,
+    renumber, shift, split_files, summary, token, unprintable, with_files,
 };
 
 /// Largest image accepted, before base64.
@@ -74,22 +74,6 @@ impl Attachment {
     pub fn payload(&self) -> Value {
         json!({"type": "image", "data": &*self.data, "mimeType": self.mime_type()})
     }
-}
-
-/// `text` with its tokens of `kind` numbered `from` (at least 1) or higher
-/// moved up by `by`.
-pub fn shift_tokens(text: &str, kind: Kind, from: usize, by: usize) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for (range, number) in find_tokens(text, kind) {
-        if by > 0 && number >= from {
-            out.push_str(&text[last..range.start]);
-            out.push_str(&token(kind, number.saturating_add(by)));
-            last = range.end;
-        }
-    }
-    out.push_str(&text[last..]);
-    out
 }
 
 /// What a dropped or picked path carried.
