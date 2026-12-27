@@ -537,6 +537,8 @@ pub struct Folds<K> {
 struct Slots<K> {
     cards: Vec<Option<K>>,
     pills: Vec<Option<K>>,
+    /// The cards past [`CARDS_MOST`], wherever they show.
+    past: Vec<K>,
 }
 
 impl<K> Default for Slots<K> {
@@ -544,6 +546,7 @@ impl<K> Default for Slots<K> {
         Self {
             cards: Vec::new(),
             pills: Vec::new(),
+            past: Vec::new(),
         }
     }
 }
@@ -677,15 +680,19 @@ impl<K: Clone + Eq + Hash> Folds<K> {
             }
         }
         alone.sort_by_cached_key(|(_, session)| {
-            let place = slot(&slots.cards, &session.key);
+            // One past the most may be in the place another left.
+            let place =
+                slot(&slots.cards, &session.key).filter(|_| !slots.past.contains(&session.key));
             let turn = turn(session.state).unwrap_or(u8::MAX);
             (turn, place.unwrap_or(usize::MAX))
         });
         let room = CARDS_MOST.saturating_sub(cards.len());
         let past = alone.split_off(room.min(alone.len()));
         cards.extend(alone);
+        slots.past.clear();
         for (ix, session) in past {
             if stays(&slots.cards, &session.key) {
+                slots.past.push(session.key.clone());
                 cards.push((ix, session));
             } else {
                 folded.push(session);
@@ -2578,6 +2585,31 @@ mod tests {
             let shown = format!("{twelve}{shown}");
             assert_eq!(drawn(&mut folds, &sessions, chosen, held), [shown]);
         }
+    }
+
+    /// Nor later, in a place another left: it is still one more.
+    #[test]
+    fn a_folded_one_that_is_chosen_takes_no_card_from_a_free_place() {
+        use SessionState::*;
+        let mut sessions = all::<14>(Unopened);
+        let mut folds = Folds::default();
+        drawn(&mut folds, &sessions, None, &[]);
+        sessions[0].state = Asleep;
+        assert_eq!(
+            drawn(&mut folds, &sessions, None, &[1]),
+            ["here: 1 2 3 4 5 6 7 8 9 10 11 12 13 +1"]
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                drawn(&mut folds, &sessions, Some(14), &[]),
+                ["here: 14 2 3 4 5 6 7 8 9 10 11 12 13 +1"]
+            );
+        }
+        // Chosen no more, it is the one that folds.
+        assert_eq!(
+            drawn(&mut folds, &sessions, None, &[]),
+            ["here: 2 3 4 5 6 7 8 9 10 11 12 13 +2"]
+        );
     }
 
     #[test]
