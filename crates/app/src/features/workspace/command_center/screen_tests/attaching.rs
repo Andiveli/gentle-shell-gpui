@@ -341,6 +341,27 @@ fn nothing_goes_without_what_is_still_being_read(cx: &mut TestAppContext) {
     }
 }
 
+/// The keyboard goes to the message as something is attached, and stays where
+/// the user takes it while that is read.
+#[gpui::test]
+fn what_was_read_does_not_take_the_keyboard(cx: &mut TestAppContext) {
+    let mut home = Home::new(cx);
+    home.click("command-center-find");
+    home.attaches("notes.txt");
+    home.types("look");
+    assert!(home.message().contains("look"), "{}", home.message());
+    let mut taken = None;
+    home.pastes_image_and(1, |window, cx| {
+        let message = window.focused(cx);
+        window.focus_next(cx);
+        taken = window.focused(cx);
+        assert!(taken.is_some() && taken != message);
+    });
+    assert!(home.shows(IMAGE));
+    let now = home.cx.update(|window, cx| window.focused(cx));
+    assert!(now == taken, "it went back to the message");
+}
+
 /// Of one paste, what is refused is told also when the rest is attached.
 #[gpui::test]
 fn a_paste_tells_what_of_it_is_refused(cx: &mut TestAppContext) {

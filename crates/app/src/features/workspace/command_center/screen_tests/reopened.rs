@@ -123,6 +123,57 @@ fn an_image_cut_short_is_written_again(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read(&path).unwrap(), png(1));
 }
 
+/// One that can't be written leaves nothing half done beside it, and what is
+/// written is saved all the same.
+#[gpui::test]
+fn an_image_that_can_not_be_written_leaves_nothing(cx: &mut TestAppContext) {
+    in_its_own_app!("an_image_that_can_not_be_written_leaves_nothing");
+    let mut home = Home::saving(cx);
+    home.pastes_image(1);
+    home.saved();
+    let path = kept().remove(0);
+    // A folder in its place: nothing can be renamed over it.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    home.types("look");
+    let saved = home.saved();
+    assert!(saved[0]["text"].as_str().unwrap().contains("look"));
+    assert_eq!(kept(), [path]);
+    let mut home = home.opens_again(None);
+    assert_eq!(home.message().trim(), "look");
+    home.says("An image of your message couldn't be read again");
+}
+
+/// One that can't be deleted yet is, with a later save; one already gone is
+/// not looked for again.
+#[gpui::test]
+fn an_image_is_deleted_once_it_can_be(cx: &mut TestAppContext) {
+    in_its_own_app!("an_image_is_deleted_once_it_can_be");
+    let mut home = Home::saving(cx);
+    for gone in [false, true] {
+        home.pastes_image(1);
+        home.saved();
+        let path = kept().remove(0);
+        std::fs::remove_file(&path).unwrap();
+        if !gone {
+            // A folder in its place: it can't be deleted as a file.
+            std::fs::create_dir(&path).unwrap();
+        }
+        home.keys(SELECT_ALL);
+        home.keys("backspace");
+        home.saved();
+        if !gone {
+            std::fs::remove_dir(&path).unwrap();
+        }
+        std::fs::write(&path, png(1)).unwrap();
+        home.types("look");
+        home.saved();
+        assert_eq!(kept().len(), usize::from(gone), "gone: {gone}");
+        home.keys(SELECT_ALL);
+        home.keys("backspace");
+    }
+}
+
 /// Nobody else on this computer reads them.
 #[cfg(unix)]
 #[gpui::test]

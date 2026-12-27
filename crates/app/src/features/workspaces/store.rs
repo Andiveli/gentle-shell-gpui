@@ -129,9 +129,14 @@ pub fn save_image(name: &str, bytes: &[u8]) -> std::io::Result<bool> {
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(&tmp)?.write_all(bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(there.is_none())
+    let written = options
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map(|()| there.is_none())
 }
 
 /// The bytes kept as `name`, if they are there.
@@ -139,10 +144,14 @@ pub fn load_image(name: &str) -> Option<Vec<u8>> {
     std::fs::read(images_dir()?.join(name)).ok()
 }
 
-/// Drop the image kept as `name`.
-pub fn remove_image(name: &str) {
-    if let Some(dir) = images_dir() {
-        let _ = std::fs::remove_file(dir.join(name));
+/// Drop the image kept as `name`. Whether it is gone, also when it already was.
+pub fn remove_image(name: &str) -> bool {
+    let Some(dir) = images_dir() else {
+        return true;
+    };
+    match std::fs::remove_file(dir.join(name)) {
+        Ok(()) => true,
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
     }
 }
 

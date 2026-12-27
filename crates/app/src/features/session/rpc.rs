@@ -1668,13 +1668,13 @@ impl SessionView {
     /// ended, every returned text waits in the composer instead. Pi returns
     /// texts only: images queued with them are lost. A failed clear leaves
     /// the queue as it was. Enter sends nothing until the answer, so nothing
-    /// lands ahead of the messages queued again.
+    /// lands ahead of the messages queued again; a message from outside that
+    /// waited meanwhile goes behind them.
     pub(super) fn edit_queued(
         &mut self,
         target: gentle_core::message_queue::EditTarget,
         cx: &mut Context<Self>,
     ) {
-        use gentle_core::message_queue::{parse, split_for_edit};
         let Some(link) = self.link() else {
             return;
         };
@@ -1691,35 +1691,53 @@ impl SessionView {
             cx,
             move |this, result, cx| {
                 this.activity.editing = None;
-                let Some(data) = this.report(result) else {
-                    // Not after the turn ended: those rows would be stale.
-                    if this.activity.queue.is_empty() && this.transcript.running {
-                        this.activity.queue = shown;
-                        cx.notify();
-                    }
-                    return;
-                };
-                // A stop on its way ends the turn: re-sent messages would
-                // outlive it, so they wait in the composer like a stop's.
-                let running = this.transcript.running && this.live.stopping.is_none();
-                let edit = split_for_edit(&parse(&data), &target, running);
-                for message in edit.requeue {
-                    this.requeue(message, cx);
+                // Without a connection it goes on waiting, for the next one.
+                let up = result.is_ok() || this.refusal(&result).is_some();
+                this.queue_cleared(result, target, shown, cx);
+                if up && !this.awaiting_workspace_snapshot && !this.reconnecting {
+                    this.run_pending_prompt(cx);
                 }
-                if !edit.found {
-                    let gone = language::text(cx, "session.activity.queued_gone");
-                    this.toast(Notification::info(gone), cx);
-                }
-                if edit.composer.is_empty() {
-                    return;
-                }
-                let text = edit.composer.join("\n\n");
-                this.in_window(cx, move |this, window, cx| {
-                    this.put_ahead_of_draft(&text, window, cx);
-                    this.focus_composer(window, cx);
-                });
             },
         );
+    }
+
+    /// The answer to [`Self::edit_queued`]'s `clear_queue`; `shown` are the
+    /// rows it took away.
+    fn queue_cleared(
+        &mut self,
+        result: Result<Value>,
+        target: gentle_core::message_queue::EditTarget,
+        shown: Vec<gentle_core::message_queue::QueuedMessage>,
+        cx: &mut Context<Self>,
+    ) {
+        use gentle_core::message_queue::{parse, split_for_edit};
+        let Some(data) = self.report(result) else {
+            // Not after the turn ended: those rows would be stale.
+            if self.activity.queue.is_empty() && self.transcript.running {
+                self.activity.queue = shown;
+                cx.notify();
+            }
+            return;
+        };
+        // A stop on its way ends the turn: re-sent messages would
+        // outlive it, so they wait in the composer like a stop's.
+        let running = self.transcript.running && self.live.stopping.is_none();
+        let edit = split_for_edit(&parse(&data), &target, running);
+        for message in edit.requeue {
+            self.requeue(message, cx);
+        }
+        if !edit.found {
+            let gone = language::text(cx, "session.activity.queued_gone");
+            self.toast(Notification::info(gone), cx);
+        }
+        if edit.composer.is_empty() {
+            return;
+        }
+        let text = edit.composer.join("\n\n");
+        self.in_window(cx, move |this, window, cx| {
+            this.put_ahead_of_draft(&text, window, cx);
+            this.focus_composer(window, cx);
+        });
     }
 
     /// Whether an edit of a queued message waits for this backend's

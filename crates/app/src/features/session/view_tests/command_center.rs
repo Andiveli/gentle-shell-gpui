@@ -888,6 +888,77 @@ fn a_message_taken_back_is_not_told_again(cx: &mut TestAppContext) {
     backend.stop(&view, cx);
 }
 
+/// The files of a message are found while an edit of a queued one waits for its
+/// answer: the message waits too, and goes once, behind what the edit queues
+/// again, however the edit ends.
+#[cfg(unix)]
+#[gpui::test]
+fn a_message_waits_for_the_edit_of_a_queued_one(cx: &mut TestAppContext) {
+    use gentle_core::message_queue::{EditTarget, parse};
+    for end in ["answered", "refused", "replaced", "stopped"] {
+        let (view, cx) = super::running_tab_with_escape(cx);
+        let mut backend = Backend::start(&view, cx);
+        let (told, _telling) = settled(&view, cx);
+        // The agent answers `clear_queue` once the test writes the answer here.
+        let answer = backend.dir.join("queue.json");
+        let made = std::process::Command::new("mkfifo").arg(&answer).status();
+        assert!(made.unwrap().success());
+        let queue = json!({"steering": ["A", "B"]});
+        let message = with_file("read");
+        let id = message.id;
+        view.update_in(cx, |view, window, cx| {
+            view.send_message(message, window, cx).unwrap();
+            view.activity.queue = parse(&queue);
+            let target = EditTarget::at(&view.activity.queue, 0).unwrap();
+            view.edit_queued(target, cx);
+        });
+        cx.run_until_parked();
+        let waits = view.read_with(cx, |view, _| view.holds_message());
+        assert!(waits && told.borrow().is_empty(), "{end}");
+
+        match end {
+            "answered" => std::fs::write(&answer, queue.to_string()).unwrap(),
+            "refused" => {
+                let no = r#"{},"success":false,"error":"no""#;
+                std::fs::write(&answer, no).unwrap();
+            }
+            "replaced" => {
+                let old = view.read_with(cx, |view, _| view.process()).unwrap();
+                let before = std::mem::replace(&mut backend, Backend::start(&view, cx));
+                std::fs::write(&answer, queue.to_string()).unwrap();
+                view.update(cx, |view, cx| view.workspace_linked(cx));
+                old.shutdown(Duration::ZERO);
+                let _ = std::fs::remove_dir_all(&before.dir);
+            }
+            _ => {
+                view.update(cx, |view, cx| view.stop(cx));
+                std::fs::write(&answer, queue.to_string()).unwrap();
+                // The stop asks for the queue too, by then empty.
+                std::fs::write(&answer, "{}").unwrap();
+                backend.settle(&view, cx, |read| read.contains(&"abort".into()));
+            }
+        }
+        backend.settle(&view, cx, |read| read.contains(&"prompt".into()));
+        backend.settle(&view, cx, |_| true);
+        let sent = super::queue_commands(&backend).into_iter();
+        let sent: Vec<_> = sent
+            .map(|(kind, text)| {
+                let text = text.as_str().unwrap_or_default().lines().next();
+                let text = text.unwrap_or_default();
+                format!("{} {text}", kind.as_str().unwrap())
+            })
+            .filter(|it| !matches!(it.as_str(), "clear_queue " | "abort "))
+            .collect();
+        match end {
+            "answered" => assert_eq!(sent, ["steer B", "prompt read"]),
+            _ => assert_eq!(sent, ["prompt read"], "{end}"),
+        }
+        assert_eq!(*told.borrow(), [(id, None)], "{end}");
+        assert!(!view.read_with(cx, |view, _| view.holds_message()));
+        backend.stop(&view, cx);
+    }
+}
+
 /// Its agent stops while the files of a message are looked for: the message
 /// comes back, once, and nothing of it waits.
 #[cfg(unix)]

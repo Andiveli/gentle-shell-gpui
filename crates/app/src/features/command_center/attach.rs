@@ -79,14 +79,12 @@ impl CommandCenter {
 
     /// Drop from the app's folder the images that no message of `saved`, the
     /// list just written, has any more. Only the ones this screen put there or
-    /// read for a message: of any other, something may still need it.
+    /// read for a message: of any other, something may still need it. One that
+    /// can't be deleted is tried again with the next save.
     pub fn drop_images(&self, saved: &[SavedMessage]) {
         self.kept.borrow_mut().retain(|name| {
             let needed = saved.iter().any(|message| message.images.contains(name));
-            if !needed {
-                workspaces::remove_image(name);
-            }
-            needed
+            needed || !workspaces::remove_image(name)
         });
     }
 
@@ -156,14 +154,15 @@ impl CommandCenter {
         if let Some(why) = beside.attach(loaded, window, cx) {
             self.note = Some(Note::refused(why));
         }
-        self.focus_message(window, cx);
         self.edited(cx);
     }
 
-    /// Something to attach is about to be read, for [`Self::attach`].
-    fn starts_reading(&mut self) {
+    /// Something to attach is about to be read, for [`Self::attach`]. The
+    /// keyboard goes to the message now: by then the user may be elsewhere.
+    fn starts_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reading += 1;
         self.note = None;
+        self.focus_message(window, cx);
     }
 
     pub(super) fn attach_paths(
@@ -175,7 +174,7 @@ impl CommandCenter {
         if paths.is_empty() {
             return;
         }
-        self.starts_reading();
+        self.starts_reading(window, cx);
         let load = move || paths.into_iter().map(load).collect();
         attach::read(load, Self::attach, window, cx);
     }
@@ -200,7 +199,7 @@ impl CommandCenter {
             return kept;
         };
         if !images.is_empty() {
-            self.starts_reading();
+            self.starts_reading(window, cx);
             attach::read_copied(images, Self::attach, window, cx);
         }
         self.attach_paths(paths, window, cx);

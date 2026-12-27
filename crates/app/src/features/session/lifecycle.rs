@@ -819,8 +819,12 @@ impl SessionView {
     /// Send the message `id`, if it is still the one that waits. It goes back
     /// when `not` says why it can't, when the tab went on to another
     /// conversation than the one it is for, and when it is unfit for the agent
-    /// now that it is known.
+    /// now that it is known. While an edit of a queued message waits it stays:
+    /// it goes behind those queued again, once the edit ends.
     pub(super) fn deliver(&mut self, id: u64, not: Option<String>, cx: &mut Context<Self>) {
+        if not.is_none() && self.edit_waiting() {
+            return;
+        }
         let moved = self.conversation() != self.backend.prompt_for;
         let waiting = &mut self.backend.pending_prompt;
         let Some(message) = waiting.take_if(|message| message.id == id) else {
