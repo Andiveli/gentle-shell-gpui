@@ -416,9 +416,10 @@ impl Voice {
     }
 
     /// Events were lost: a `voice_update` may be among them, so the status
-    /// is read again behind the channel's resync.
+    /// is read again behind the channel's resync; with the seed unanswered,
+    /// once its answer comes.
     pub(in crate::features::session) fn rearm(&mut self) {
-        self.read_due = self.supported() && !self.unavailable;
+        self.read_due = self.supported();
     }
 
     /// The backend was replaced or exited: nothing it said applies, and the
@@ -1229,6 +1230,15 @@ mod tests {
         );
         voice.apply(&mut session, &ok(&id, status(true, false, false)));
         assert_eq!(voice.machine().phase(), VoicePhase::Recording);
+
+        // With events lost meanwhile it may be old: the status is read again,
+        // once it came.
+        let (mut voice, mut session, id) = late();
+        voice.rearm();
+        session.abandon();
+        assert!(voice.pump(&mut session).sends.is_empty(), "not before");
+        voice.apply(&mut session, &ok(&id, status(true, false, false)));
+        assert_eq!(sent(&voice.pump(&mut session)).1, "voice_status");
 
         // One that says it has no voice stays quiet.
         let (mut voice, mut session, id) = late();
