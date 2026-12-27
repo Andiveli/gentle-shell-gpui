@@ -293,9 +293,9 @@ pub struct SessionView {
     composer_focused: bool,
     /// The draft region voice owns while recording: the live partial text,
     /// replaced by each event, committed or removed when recording ends.
-    /// `None` when voice owns nothing — including after a user edit inside
-    /// the region detaches it, leaving their text as-is.
-    voice_provisional: Option<voice::Provisional>,
+    /// Voice owns nothing after a user edit inside the region detaches it,
+    /// leaving their text as-is.
+    voice_provisional: crate::shared::dictation::Provisional,
     /// A send while recording cut the transcription: its final text is
     /// committed over the provisional region and auto-submitted once.
     voice_send_pending: bool,
@@ -643,7 +643,7 @@ impl SessionView {
             remote_shown: None,
             composer,
             composer_focused: false,
-            voice_provisional: None,
+            voice_provisional: Default::default(),
             voice_send_pending: false,
             voice_writing: false,
             composer_pulse: None,

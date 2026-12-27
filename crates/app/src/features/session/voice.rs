@@ -2,24 +2,14 @@
 //! actions, the install confirmation's answer, Esc's cancel, the send-while-
 //! recording cut and the error codes' notices. The recording/install rules
 //! live in `gentle_core::voice` (pure, tested); the RPC state in
-//! `state::desktop::voice`; the draft's provisional region and the paste
-//! path in `submit`. Only a send the user asked for while recording
+//! `state::desktop::voice`; the draft's provisional region in
+//! `shared::dictation`, and the paste path in `submit`. Only a send the user asked for while recording
 //! auto-submits, and only the recognized text they saw.
 
 use gentle_core::voice::VoiceError;
 use gpui_kit::*;
 
 use super::{SessionView, ToggleVoice};
-
-/// The draft region voice owns while recording, in UTF-8 byte offsets:
-/// where the live partial sits, how long it is, and the exact text last
-/// written — a user edit inside it detaches the tracking, never clobbered.
-#[derive(Debug)]
-pub(super) struct Provisional {
-    pub start: usize,
-    pub len: usize,
-    pub text: String,
-}
 
 impl SessionView {
     /// `ctrl-shift-space`: the mic toggle, only while the composer has the
@@ -99,7 +89,7 @@ impl SessionView {
     /// more. The tracking detaches and any recognized text stays in the
     /// draft as plain text — never clobbered on a reset.
     pub(super) fn voice_detach(&mut self) {
-        self.voice_provisional = None;
+        self.voice_provisional.detach();
         self.voice_send_pending = false;
     }
 
@@ -121,14 +111,7 @@ impl SessionView {
         if self.voice_writing {
             return;
         }
-        let Some(provisional) = &self.voice_provisional else {
-            return;
-        };
-        let value = self.composer.read(cx).value();
-        let end = provisional.start + provisional.len;
-        if value.get(provisional.start..end) != Some(provisional.text.as_str()) {
-            self.voice_provisional = None;
-        }
+        self.voice_provisional.check(&self.composer, cx);
     }
 }
 

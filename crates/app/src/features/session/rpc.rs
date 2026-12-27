@@ -450,7 +450,7 @@ impl SessionView {
             self.toast(Notification::warning(message), cx);
             // A failed outcome never submits: the provisional leaves and the
             // user's draft stays as it was.
-            if self.voice_send_pending || self.voice_provisional.is_some() {
+            if self.voice_send_pending || !self.voice_provisional.is_none() {
                 self.voice_send_pending = false;
                 self.in_window(cx, |this, window, cx| {
                     this.voice_remove_provisional(window, cx);
@@ -478,7 +478,7 @@ impl SessionView {
                 }
             });
         } else if self.desktop.voice().machine().phase() == VoicePhase::Idle
-            && self.voice_provisional.is_some()
+            && !self.voice_provisional.is_none()
         {
             // Recording ended without a delivery (a cancel, a failure, a
             // reset): the provisional leaves with it.
