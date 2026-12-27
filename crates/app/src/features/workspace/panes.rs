@@ -357,8 +357,10 @@ impl Workspace {
                         view.settled(&key, session, message.id, why, window, cx)
                     })
                 });
-                if refused.is_some() && !ours {
-                    session.update(cx, |session, cx| session.not_taken(message.clone(), cx));
+                if let Some(why) = refused.as_ref().filter(|_| !ours) {
+                    session.update(cx, |session, cx| {
+                        session.not_taken(message.clone(), why, cx)
+                    });
                 }
             }
             SessionEvent::AgentsPanelChanged => cx.notify(),

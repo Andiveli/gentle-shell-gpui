@@ -298,9 +298,8 @@ fn is_left_out_note(line: &str) -> bool {
 fn without_notes(message: &str, images: usize, note: impl Fn(&str) -> bool) -> &str {
     let mut prefix = message;
     for _ in 0..images {
-        let Some((rest, last)) = prefix.trim_end().rsplit_once('\n') else {
-            break;
-        };
+        let left = prefix.trim_end();
+        let (rest, last) = left.rsplit_once('\n').unwrap_or(("", left));
         if !note(last) {
             break;
         }
@@ -1355,6 +1354,7 @@ mod tests {
         assert!(is_sent(&format!("{noted}\n{left_out}"), 1, "look", 2));
         assert!(is_sent(&format!("{noted}\n{note}"), 1, &noted, 1));
         assert!(is_sent(&noted, 0, &noted, 0));
+        assert!(is_sent(note, 1, "", 1), "images alone");
         assert!(!is_sent(&noted, 0, "look", 0));
         assert!(!is_sent(&format!("{noted}\n{note}"), 1, "look", 1));
         assert!(!is_sent(&format!("look\n\n{left_out}"), 1, "look", 1));

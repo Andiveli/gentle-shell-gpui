@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::super::SessionView;
 use super::super::attach::Tile;
 use super::super::attachments::{AttachedFile, Attachment, Loaded, PastedText};
+use super::super::command_center::Refused;
 use super::super::message::{Attached, Message};
 use super::sleep::{Played, SESSION, attachment, listed, pair, tab};
 use super::{JPEG, PNG, composer_text, composer_tokens, type_text, warnings};
@@ -283,6 +284,19 @@ fn a_message_from_outside_lost_in_flight_returns_whole(cx: &mut TestAppContext) 
     assert_eq!(composer_tokens(&view, cx).len(), 2, "chips again");
     assert_eq!(warnings(cx), 1);
     assert_eq!(commands(&played, "prompt").len(), 1, "never sent again");
+}
+
+/// One that can't go, and that the Command center didn't write, is in its tab
+/// with the reason.
+#[gpui_kit::test]
+fn a_message_from_outside_that_is_unfit_says_why(cx: &mut TestAppContext) {
+    let (view, _played, cx) = tab(vec![listed(false)], cx);
+    let why = Refused::Unfit("too large".into());
+    view.update(cx, |view, cx| view.not_taken("look".into(), &why, cx));
+    cx.run_until_parked();
+    assert_eq!(composer_text(&view, cx), "look");
+    assert_eq!(errors(&view, cx), vec!["too large"]);
+    assert_eq!(warnings(cx), 1);
 }
 
 #[gpui_kit::test]

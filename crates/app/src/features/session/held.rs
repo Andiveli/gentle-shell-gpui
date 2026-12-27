@@ -18,6 +18,7 @@ use pi_rpc::remote::RequestTooLarge;
 use serde_json::{Value, json};
 
 use super::SessionView;
+use super::command_center::Refused;
 use super::message::Message;
 use super::state::{Link, WeakLink};
 use crate::shared::language;
@@ -123,8 +124,11 @@ impl SessionView {
     }
 
     /// `message`, sent from outside the composer, didn't go, and nothing else
-    /// gives it back.
-    pub(crate) fn not_taken(&mut self, message: Message, cx: &mut Context<Self>) {
+    /// gives it back. What its agent said is in the conversation already.
+    pub(crate) fn not_taken(&mut self, message: Message, why: &Refused, cx: &mut Context<Self>) {
+        if let Refused::Unfit(why) = why {
+            self.report(Err(anyhow::anyhow!(why.clone())));
+        }
         self.in_window(cx, move |this, window, cx| {
             this.put_ahead(message, window, cx);
             this.toast(Notification::warning(language::text(cx, NOT_DELIVERED)), cx);
