@@ -12,7 +12,7 @@ use crate::shared::pane::{PaneTree, SplitAxis};
 
 const LOAD: &str = "command-center-load";
 
-fn asleep(id: &str) -> SessionInfo {
+pub(super) fn asleep(id: &str) -> SessionInfo {
     SessionInfo {
         hibernated: true,
         ..listed(id, Activity::Idle, Some("/srv/app"))
@@ -26,7 +26,7 @@ fn said(text: &str) -> Value {
 impl Home {
     /// Nothing opened, and two sessions asleep on the machine `box`, whose
     /// tabs would follow them for real: with its end of the connection.
-    fn beside_a_box(cx: &mut TestAppContext) -> (Self, Served, Connection) {
+    pub(super) fn beside_a_box(cx: &mut TestAppContext) -> (Self, Served, Connection) {
         let mut home = Self::with_quiet(cx, 0);
         let sessions = || vec![asleep("far"), asleep("other")];
         let served = serve(Vec::new(), sessions(), &mut home.cx);
@@ -38,7 +38,7 @@ impl Home {
     }
 
     /// Choose the session called `name`, by its row in the menu.
-    fn chooses(&mut self, name: &str) {
+    pub(super) fn chooses(&mut self, name: &str) {
         let rows = [
             "command-center-target-0",
             "command-center-target-1",
