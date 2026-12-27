@@ -115,9 +115,9 @@ impl Workspace {
             || window.has_active_sheet(cx)
             || cx.has_active_drag()
             || crate::features::browser::popovers_open(cx)
-            || self.panes.values().any(|pane| {
-                let session = pane.session.as_ref();
-                session.is_some_and(|session| session.read(cx).link_menu_shows(window, cx))
+            || self.panes.keys().any(|id| {
+                let agent = self.pane_agent(*id, cx);
+                agent.is_some_and(|agent| agent.read(cx).link_menu_shows(window, cx))
             })
     }
 

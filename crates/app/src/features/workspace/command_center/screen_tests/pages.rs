@@ -176,6 +176,34 @@ fn a_link_opens_beside_it(cx: &mut TestAppContext) {
     assert!((home.first_words().y - read_at.y).abs() < px(1.));
 }
 
+/// Coming back to it narrower than it was left starts at its top: what the
+/// panel had scrolled beside the map is not where the only column is. As wide
+/// as it was left, the panel is where it was.
+#[gpui::test]
+fn coming_back_narrower_starts_at_the_top(cx: &mut TestAppContext) {
+    let mut home = Home::docked(cx);
+    let resize = |home: &mut Home, width: f32| {
+        home.cx.simulate_resize(size(px(width), px(500.)));
+        home.redraw();
+    };
+    home.said(ONE, &"A long line of what it said. ".repeat(80));
+    home.target("command-center-target-0");
+    resize(&mut home, 760.);
+    let top = home.first_words();
+    resize(&mut home, 1500.);
+    home.wheel("command-center-panel", -60.);
+    let read_at = home.first_words();
+    home.at_tab(11);
+    home.back_home();
+    home.redraw();
+    assert_eq!(home.first_words(), read_at);
+    home.at_tab(11);
+    resize(&mut home, 760.);
+    home.back_home();
+    home.redraw();
+    assert_eq!(home.first_words(), top);
+}
+
 /// What a subagent said has links too. One that isn't a web page, or that is
 /// set to open outside the app, opens there as before.
 #[gpui::test]
@@ -224,7 +252,7 @@ fn each_link_opens_where_it_should(cx: &mut TestAppContext) {
 fn an_agents_page_leaves_the_user_there(cx: &mut TestAppContext) {
     let mut home = Home::docked(cx);
     home.at_tab(11);
-    home.open_page("about:blank#split", true);
+    home.open_page(GUIDE, true);
     let split = home.page(1).unwrap();
     act(&home.workspace, &mut home.cx, |ws, window, cx| {
         ws.promote_browser(&split, window, cx)
@@ -238,7 +266,7 @@ fn an_agents_page_leaves_the_user_there(cx: &mut TestAppContext) {
             Some(3),
         ),
         (
-            json!({"op": "open", "url": "about:blank#split", "name": "it", "show": true}),
+            json!({"op": "open", "url": GUIDE, "name": "it", "show": true}),
             None,
         ),
         (json!({"op": "pick", "tab": "2"}), Some(2)),
@@ -255,6 +283,8 @@ fn an_agents_page_leaves_the_user_there(cx: &mut TestAppContext) {
         home.types(".");
     }
     assert_eq!(home.message(), "half....");
+    let name = split.read_with(&home.cx, |page, _| page.name().map(str::to_owned));
+    assert_eq!(name.as_deref(), Some("it"), "the agent took that page");
     assert!(home.covered(1), "it is in its tab");
 }
 
@@ -385,4 +415,70 @@ fn the_pages_button_shows_them_there(cx: &mut TestAppContext) {
     home.keys("enter");
     assert_eq!(home.addresses(), ["https://example.com/typed"]);
     assert!(home.stays());
+}
+
+/// The page to pick on comes out from under another one zoomed there.
+#[gpui::test]
+fn a_page_to_pick_on_comes_out_from_under_a_zoomed_one(cx: &mut TestAppContext) {
+    let mut home = Home::docked(cx);
+    home.open_page("about:blank#one", true);
+    home.open_page("about:blank#two", true);
+    let zoomed = home.page(2).unwrap();
+    home.cx
+        .update(|window, cx| zoomed.update(cx, |page, cx| page.maximize(window, cx)));
+    home.redraw();
+    assert!(home.seen(1).is_none());
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        let answer = std::sync::mpsc::channel().0;
+        ws.browser_request(json!({"op": "pick", "tab": "1"}), answer, window, cx)
+    });
+    home.redraw();
+    assert!(home.stays());
+    assert!(home.seen(1).is_some());
+}
+
+/// It hides under the link's menu of the agent that floats in a canvas too.
+#[gpui::test]
+fn a_page_hides_under_a_canvas_agents_menu(cx: &mut TestAppContext) {
+    use gpui_kit::{AppContext as _, Focusable as _};
+
+    use crate::features::canvas::CanvasView;
+    use crate::shared::pane::{PaneFactories, PaneItem, PaneKind};
+    let mut home = Home::docked(cx);
+    let path = home.dir.0.join("canvas.json");
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        let mut factories = PaneFactories::get(cx);
+        factories.canvas = Some(Rc::new(|path, window, cx| {
+            let view = cx.new(|cx| CanvasView::open(path, window, cx));
+            PaneItem {
+                kind: PaneKind::Canvas,
+                focus: view.focus_handle(cx),
+                view: view.into(),
+                title: Rc::new(|_| "canvas".into()),
+                unsaved: None,
+            }
+        }));
+        cx.set_global(factories);
+        ws.leave_command_center(window, cx);
+        ws.open_tab(PaneKind::Canvas, path, None, None, window, cx)
+    });
+    home.click("canvas-agent");
+    let agent = home.workspace.read_with(&home.cx, |ws, cx| {
+        ws.pane_agent(ws.focused_pane().unwrap(), cx).unwrap()
+    });
+    home.agents.push(agent);
+    home.said(3, &format!("[Read the guide]({GUIDE}) first"));
+    home.open_page("about:blank#one", true);
+    assert!(home.seen(1).is_some());
+    let said = home.bounds("answer-0-0");
+    let at = point(said.left() + px(12.), said.top() + px(8.));
+    home.cx
+        .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    home.cx
+        .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    home.redraw();
+    assert!(home.seen(1).is_none(), "under the menu");
+    home.keys("escape");
+    home.redraw();
+    assert!(home.seen(1).is_some(), "after it");
 }

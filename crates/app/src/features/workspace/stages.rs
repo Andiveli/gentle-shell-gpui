@@ -706,8 +706,14 @@ impl Workspace {
                             panel.update(cx, |panel, cx| panel.set_driven(true, cx));
                         }
                         // The user picks on a page they can see: one in the
-                        // split of a tab goes to it.
+                        // split of a tab goes to it, and another one that
+                        // covers it goes back to its place.
                         if matches!(op, Op::Pick { .. }) {
+                            if let Some(over) = self.maximized_browser(cx)
+                                && over != panel
+                            {
+                                over.update(cx, |over, cx| over.restore(cx));
+                            }
                             self.set_stage_shown(id, true, window, cx);
                         }
                         let surface = panel.read(cx).surface().clone();

@@ -178,6 +178,7 @@ impl Render for CommandCenter {
         if *self.in_sight.borrow() != focused {
             self.in_sight.take();
         }
+        let first = self.beside.is_none();
         self.keep_reading(beside);
         let talk = self.render_talk(window, cx);
         let screen = v_flex()
@@ -203,7 +204,7 @@ impl Render for CommandCenter {
                 window.focus_prev(cx);
                 cx.stop_propagation();
             }))
-            .child(self.measure(cx));
+            .child(self.measure(first, cx));
         if self.bare() {
             let talk = talk.max_w(rems(TALK_MAX_WIDTH / 16.)).mx_auto();
             return screen.child(v_flex().size_full().justify_center().p_4().child(talk));
@@ -302,8 +303,10 @@ impl CommandCenter {
     }
 
     /// Records the screen's size and redraws when it changes, so a resize,
-    /// the sidebars or the interface size reach the layout.
-    fn measure(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// the sidebars or the interface size reach the layout. The `first` frame
+    /// since the screen shows used the size it had when it was left: nothing
+    /// was read in that layout.
+    fn measure(&self, first: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let size = self.size.clone();
         let view = cx.entity().downgrade();
         canvas(
@@ -312,7 +315,12 @@ impl CommandCenter {
                 let changed = |a: f32, b: f32| (a - b).abs() >= 0.5;
                 if changed(measured.width, was.width) || changed(measured.height, was.height) {
                     size.set(measured);
-                    let _ = view.update(cx, |_, cx| cx.notify());
+                    let _ = view.update(cx, |this, cx| {
+                        if first {
+                            this.beside = None;
+                        }
+                        cx.notify()
+                    });
                 }
             },
             |_, _, _, _| {},
