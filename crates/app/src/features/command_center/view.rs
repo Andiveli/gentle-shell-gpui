@@ -25,11 +25,14 @@ use super::{
     CONTEXT, Chosen, CommandCenter, CommandCenterEvent, KEYS, LINE_MOST, Note, Part, Place,
     Recipient, Standing, Talk,
 };
+use crate::features::files::FileDrag;
 use crate::features::remote;
+use crate::features::session::attach_view::{Remove, attach_strip, attach_token, drop_veil};
 use crate::features::session::command_center::{
     Did, Loaded, Needs, QuestionContext, QuestionKind, QuestionOption, SessionQuestion,
     SessionSubagent, SubagentState, checkbox_box, checkbox_option,
 };
+use crate::features::session::message::Attached;
 use crate::features::session::{SessionView, now_ms, prose, voice_confirm_card};
 use crate::features::workspace::SessionKey;
 use crate::shared::button::ActionButton;
@@ -142,6 +145,11 @@ fn ring(color: Hsla) -> Vec<BoxShadow> {
     }]
 }
 
+/// The tiles of what goes with a message, as over a session's composer.
+fn strip(of: &Attached, remove: Option<Remove>, cx: &App) -> Option<Div> {
+    attach_strip((&of.images, &of.files, &of.pasted), remove, cx)
+}
+
 /// A button Tab reaches, with a line around it that is seen at a glance.
 fn reached(button: ActionButton) -> ActionButton {
     ui::tab_stop(button).focus_visible(focused)
@@ -187,6 +195,9 @@ impl Render for CommandCenter {
         if *self.in_sight.borrow() != focused {
             self.in_sight.take();
         }
+        // As over a session: only while the drag is live.
+        self.drop_over &= cx.has_active_drag();
+        let veil = self.drop_over.then(|| drop_veil(cx));
         let talk = self.render_talk(window, cx);
         let screen = v_flex()
             .id("command-center")
@@ -204,6 +215,23 @@ impl Render for CommandCenter {
             )
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(Self::on_toggle_voice))
+            // The whole screen takes them, as a session's tab does.
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    this.follow_file_drag(event.bounds.contains(&event.event.position), cx);
+                },
+            ))
+            .on_drag_move::<FileDrag>(cx.listener(
+                |this, event: &DragMoveEvent<FileDrag>, _, cx| {
+                    this.follow_file_drag(event.bounds.contains(&event.event.position), cx);
+                },
+            ))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.attach_paths(paths.paths().to_vec(), window, cx);
+            }))
+            .on_drop(cx.listener(|this, drag: &FileDrag, window, cx| {
+                this.attach_paths(vec![drag.path.clone()], window, cx);
+            }))
             // Tab indents in a field of several lines: here it goes on.
             .capture_action(cx.listener(|_, _: &IndentInline, window, cx| {
                 window.focus_next(cx);
@@ -216,7 +244,9 @@ impl Render for CommandCenter {
             .child(self.measure(cx));
         if self.bare() {
             let talk = talk.max_w(rems(TALK_MAX_WIDTH / 16.)).mx_auto();
-            return screen.child(v_flex().size_full().justify_center().p_4().child(talk));
+            return screen
+                .child(v_flex().size_full().justify_center().p_4().child(talk))
+                .children(veil);
         }
         let panel = self.render_panel(cx);
         let loads = self.follow_load(window, cx);
@@ -254,7 +284,8 @@ impl Render for CommandCenter {
                         ),
                 )
                 // It has the room over it.
-                .children(latest.map(|latest| div().flex_none().mt(rems(-1.)).child(latest)));
+                .children(latest.map(|latest| div().flex_none().mt(rems(-1.)).child(latest)))
+                .children(veil);
         }
         let width = available.width - 2. * GAP;
         let map = (!self.sessions.is_empty()).then(|| {
@@ -287,6 +318,7 @@ impl Render for CommandCenter {
                     .vertical_scrollbar(&self.page),
             )
             .children(latest.map(|latest| div().flex_none().px_4().child(latest)))
+            .children(veil)
     }
 }
 
@@ -424,6 +456,7 @@ impl CommandCenter {
         };
         // The panel offers to send the words as a message instead.
         let gone = self.answering().is_some() && matches!(self.standing(cx), Standing::Gone);
+        let weak = cx.entity().downgrade();
         v_flex()
             .debug_selector(|| "command-center-talk".into())
             .flex_none()
@@ -441,6 +474,7 @@ impl CommandCenter {
                     .when(self.message_focused(window, cx), |card| {
                         card.border_color(ui::petal())
                     })
+                    .children(self.render_attached(cx))
                     .child(
                         div()
                             .debug_selector(|| "command-center-message".into())
@@ -448,6 +482,11 @@ impl CommandCenter {
                             .child(
                                 Textarea::new(&self.message)
                                     .appearance(false)
+                                    .token(|token, _, _| attach_token(token))
+                                    .on_paste(move |item, window, cx| {
+                                        weak.update(cx, |this, cx| this.paste(item, window, cx))
+                                            .unwrap_or(false)
+                                    })
                                     .aria_label(hint),
                             ),
                     )
@@ -463,6 +502,7 @@ impl CommandCenter {
                                     // As wide as its name, which yields.
                                     .child(div().min_w_0().child(self.render_target(window, cx))),
                             )
+                            .child(div().flex_none().child(self.render_attach(cx)))
                             .child(div().flex_none().child(self.render_voice(cx)))
                             .child(
                                 main_button("command-center-send", language::text(cx, send))
@@ -488,6 +528,24 @@ impl CommandCenter {
                     ),
             )
             .children(self.render_returned(cx))
+    }
+
+    /// The tiles of what goes with the message.
+    fn render_attached(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let weak = cx.entity().downgrade();
+        let remove: Remove = Rc::new(move |tile, window, cx| {
+            let _ = weak.update(cx, |this, cx| this.detach(tile, window, cx));
+        });
+        strip(&self.attached, Some(remove), cx)
+    }
+
+    /// The button that attaches, as a session's composer has it.
+    fn render_attach(&self, cx: &mut Context<Self>) -> ActionButton {
+        reached(ActionButton::new("attach").ghost().small())
+            .icon(Icon::new(IconName::Paperclip))
+            .tooltip(language::text(cx, "session.composer.attach_tooltip"))
+            .debug_selector(|| "command-center-attach".into())
+            .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx)))
     }
 
     /// The button that dictates, as a session's composer has it; disabled,
@@ -535,7 +593,7 @@ impl CommandCenter {
                 None => language::text(cx, "command_center.new_session"),
             };
             let says = format!("{whose}: {}", back.why);
-            let wrote = one_line(&back.text, LINE_MOST);
+            let wrote = one_line(&back.message.summary(), LINE_MOST);
             h_flex()
                 .id(("command-center-returned", ix))
                 .role(Role::Status)
@@ -548,7 +606,8 @@ impl CommandCenter {
                         .flex_1()
                         .min_w_0()
                         .child(div().text_color(ui::warning()).child(says))
-                        .child(div().truncate().child(wrote)),
+                        .child(div().truncate().child(wrote))
+                        .children(strip(&back.message.attached, None, cx).map(|it| it.py_2())),
                 )
                 .children(back.open.clone().map(|key| {
                     let id = "command-center-returned-open";
@@ -1907,7 +1966,7 @@ impl CommandCenter {
                     .on_click(cx.listener(|this, _, window, cx| this.keep_own_words(window, cx)));
                 let mut own_words = self.own_words.iter();
                 let words = own_words.find(|words| words.talk == *talk);
-                let words = words.map(|words| one_line(&words.text, LINE_MOST));
+                let words = words.map(|words| one_line(&words.message.words(), LINE_MOST));
                 area.child(status("command-center-standing", say))
                     .children(words.map(|words| {
                         text("command-center-passing", Role::Paragraph, words)

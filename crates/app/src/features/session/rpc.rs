@@ -13,6 +13,7 @@ use pi_rpc::PiProcess;
 use pi_rpc::desktop_rpc::{ConfigStore, ConfigWrite, DesktopMethod, ReviewScope, Telemetry};
 use serde_json::{Value, json};
 
+use super::command_center::Refused;
 use super::state::desktop::config::Applied as ConfigApplied;
 use super::state::desktop::design::Applied as DesignApplied;
 use super::state::desktop::output::Applied as OutputApplied;
@@ -1120,15 +1121,20 @@ impl SessionView {
 
     pub(super) fn refresh_state(&mut self, cx: &mut Context<Self>) {
         self.set_model_default(None, cx);
-        self.request(json!({"type": "get_state"}), cx, |this, result, _| {
+        self.request(json!({"type": "get_state"}), cx, |this, result, cx| {
             // The backend's answer names the model (or none): the default
             // shown meanwhile goes, even when it failed.
             this.models.provisional = Provisional::Off;
+            let up = result.is_ok() || this.refusal(&result).is_some();
             if let Some(state) = this.report(result) {
                 let first_record = this.process().and_then(|p| p.first_record());
                 this.backend.startup.state_answered(first_record);
                 this.apply_state(&state);
                 this.session_file = state["sessionFile"].as_str().map(PathBuf::from);
+            }
+            // One with images waited for its model.
+            if up && !this.awaiting_workspace_snapshot && !this.reconnecting {
+                this.run_pending_prompt(cx);
             }
         });
         self.refresh_models(cx);
@@ -2022,11 +2028,11 @@ impl SessionView {
             self.capture = Some(builtins::Capture::new(self.capture_seq, &text));
             self.capture_seq
         });
-        let outside = std::mem::take(&mut self.from_outside).then_some(text);
+        let outside = self.from_outside.take();
         self.request(command, cx, move |this, result, cx| {
-            if let Some(text) = outside {
-                let refused = this.refusal(&result);
-                cx.emit(SessionEvent::Settled { text, refused });
+            if let Some(message) = outside {
+                let refused = this.refusal(&result).map(Refused::Agent);
+                cx.emit(SessionEvent::Settled { message, refused });
             }
             let reply = this.report(result);
             // A command that answered on its own started no conversation.

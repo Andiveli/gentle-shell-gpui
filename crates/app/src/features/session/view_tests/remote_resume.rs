@@ -179,7 +179,7 @@ fn workspace_startup_waits_out_a_disconnect(cx: &mut TestAppContext) {
         tab.read_with(cx, |view, _| view.reconnecting)
     });
     tab.read_with(cx, |view, _| {
-        assert_eq!(view.backend.pending_prompt.as_deref(), Some("!echo queued"));
+        assert_eq!(view.waiting_text(), Some("!echo queued"));
         assert!(view.transcript.items.is_empty());
         assert!(view.backend_booting());
     });
@@ -208,7 +208,7 @@ fn workspace_startup_waits_out_a_disconnect(cx: &mut TestAppContext) {
     played.session.deliver(&snapshot);
     tab.update_in(cx, |view, window, cx| {
         view.handle_batch([played.items.try_recv().unwrap()], window, cx);
-        assert_eq!(view.backend.pending_prompt.as_deref(), Some("!echo queued"));
+        assert_eq!(view.waiting_text(), Some("!echo queued"));
         assert!(view.session_file().is_none());
     });
     let answer = |message: &Value| {

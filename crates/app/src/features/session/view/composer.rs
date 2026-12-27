@@ -1,5 +1,6 @@
 //! The composer: attachments, text area and its bottom bar.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// The focus pulse's length.
@@ -697,9 +698,9 @@ impl SessionView {
         let weak = cx.entity().downgrade();
         let attachments = attach_strip(
             (&self.attachments, &self.files, &self.pasted),
-            move |tile, window, cx| {
+            Some(Rc::new(move |tile, window: &mut Window, cx: &mut App| {
                 let _ = weak.update(cx, |this, cx| this.remove_tile(tile, window, cx));
-            },
+            })),
             cx,
         );
         let text = self.render_text_field(ready, cx);

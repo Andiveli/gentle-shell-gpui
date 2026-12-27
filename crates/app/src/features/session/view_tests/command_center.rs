@@ -19,6 +19,12 @@ use crate::features::session::SessionEvent;
 use crate::features::session::command_center::{NotTaken, QuestionKind, SubagentState, Taken};
 use crate::features::session::state::desktop::sections::QUESTION_GRACE;
 use crate::features::session::state::{BackendStatus, Preload};
+#[cfg(unix)]
+use crate::features::session::{
+    attachments::{AttachedFile, Attachment},
+    command_center::Refused,
+    message::{Attached, Message},
+};
 
 fn select(options: &[&str]) -> UiMethod {
     UiMethod::Select {
@@ -659,6 +665,92 @@ fn a_message_goes_as_the_composer_sends_it(cx: &mut TestAppContext) {
     assert_eq!(sent[2]["command"], "ls");
 }
 
+#[cfg(unix)]
+fn with_image(text: &str) -> Message {
+    let image = Attachment::from_bytes("a.png", super::PNG.to_vec()).unwrap();
+    let attached = Attached {
+        images: vec![image],
+        ..Attached::default()
+    };
+    Message::new(text, attached)
+}
+
+/// Which model an agent has is known once it is up: a message with images
+/// that waited for it goes when it takes them, and else comes back.
+#[cfg(unix)]
+#[gpui::test]
+fn images_wait_until_the_model_is_known(cx: &mut TestAppContext) {
+    for (input, goes) in [(json!(["text", "image"]), true), (json!(["text"]), false)] {
+        let (view, cx) = tab(cx);
+        let settled = Rc::new(RefCell::new(Vec::new()));
+        let told = settled.clone();
+        let _told = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if let SessionEvent::Settled { refused, .. } = event {
+                    told.borrow_mut().push(refused.clone());
+                }
+            })
+        });
+        let taken = view.update_in(cx, |view, window, cx| {
+            view.send_message(with_image("[Image #1]"), window, cx)
+        });
+        assert_eq!(taken, Ok(Taken::OnceUp));
+        let backend = Backend::start(&view, cx);
+        let state = json!({"model": {"id": "m", "name": "Blind", "input": input}});
+        std::fs::write(backend.dir.join("state.json"), state.to_string()).unwrap();
+        view.update(cx, |view, cx| view.workspace_linked(cx));
+        backend.settle(&view, cx, |read| {
+            read.iter().any(|kind| kind == "get_state")
+        });
+        // What its answer sent was read too.
+        backend.settle(&view, cx, |_| true);
+        let sent = read_commands(&backend).into_iter();
+        let sent: Vec<_> = sent.filter(|c| c["message"] == "[Image #1]").collect();
+        assert_eq!(sent.len(), usize::from(goes), "{sent:?}");
+        let waits = view.read_with(cx, |view, _| view.waiting_text().is_some());
+        assert!(!waits, "goes: {goes}");
+        match (goes, &settled.borrow()[..]) {
+            (true, [None]) => {}
+            (false, [Some(Refused::Unfit(why))]) => {
+                assert!(why.starts_with("Blind does not accept images."), "{why}")
+            }
+            (_, told) => panic!("{told:?}"),
+        }
+        backend.stop(&view, cx);
+    }
+}
+
+/// Its agent stops while the files of a message are looked for: the message
+/// still waits, to be taken back.
+#[cfg(unix)]
+#[gpui::test]
+fn a_message_waits_while_its_files_are_looked_for(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let backend = Backend::start(&view, cx);
+    let path = std::env::current_exe().unwrap();
+    let file = AttachedFile {
+        name: "app".into(),
+        canonical: path.clone(),
+        path,
+        bytes: 1,
+    };
+    let attached = Attached {
+        files: vec![file],
+        ..Attached::default()
+    };
+    let up = view.update_in(cx, |view, window, cx| {
+        let sent = view.send_message(Message::new("read", attached), window, cx);
+        assert_eq!(sent, Ok(Taken::Now));
+        std::mem::replace(&mut view.backend.status, BackendStatus::Exited(None))
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        assert_eq!(view.waiting_text(), Some("read"));
+        view.backend.status = up;
+    });
+    backend.stop(&view, cx);
+}
+
 /// A session still starting keeps the message for when it is up, one at a
 /// time; one that stopped, or whose folder is gone, takes none.
 #[gpui::test]
@@ -667,10 +759,10 @@ fn a_message_waits_for_the_start_or_is_refused(cx: &mut TestAppContext) {
     view.update_in(cx, |view, window, cx| {
         let first = view.send_message("first", window, cx);
         assert_eq!(first, Ok(Taken::OnceUp));
-        assert_eq!(view.backend.pending_prompt.as_deref(), Some("first"));
+        assert_eq!(view.waiting_text(), Some("first"));
         let second = view.send_message("second", window, cx);
         assert_eq!(second, Err(NotTaken::OneWaits));
-        assert_eq!(view.backend.pending_prompt.take().as_deref(), Some("first"));
+        assert_eq!(view.take_waiting_message().unwrap().text, "first");
 
         for status in [
             BackendStatus::Exited(None),
@@ -680,7 +772,7 @@ fn a_message_waits_for_the_start_or_is_refused(cx: &mut TestAppContext) {
             view.backend.status = status;
             let sent = view.send_message("hello", window, cx);
             assert_eq!(sent, Err(NotTaken::Stopped));
-            assert_eq!(view.backend.pending_prompt, None);
+            assert_eq!(view.waiting_text(), None);
         }
 
         // Not started: its start says at once that the folder is gone.
@@ -689,7 +781,7 @@ fn a_message_waits_for_the_start_or_is_refused(cx: &mut TestAppContext) {
         let sent = view.send_message("hello", window, cx);
         assert_eq!(sent, Err(NotTaken::Stopped));
         assert!(view.backend.started);
-        assert_eq!(view.backend.pending_prompt, None);
+        assert_eq!(view.waiting_text(), None);
     });
 }
 
@@ -763,7 +855,7 @@ fn a_shell_message_without_a_command_is_refused(cx: &mut TestAppContext) {
                 let sent = view.send_message(text, window, cx);
                 assert_eq!(sent, Err(NotTaken::Empty), "{text:?}");
             }
-            assert_eq!(view.backend.pending_prompt, None);
+            assert_eq!(view.waiting_text(), None);
         });
     };
     refused(cx);
@@ -798,7 +890,7 @@ fn a_message_waits_for_the_workspaces_first_snapshot(cx: &mut TestAppContext) {
         view.awaiting_workspace_snapshot = true;
         let sent = view.send_message("hello", window, cx);
         assert_eq!(sent, Ok(Taken::OnceUp));
-        assert_eq!(view.backend.pending_prompt.as_deref(), Some("hello"));
+        assert_eq!(view.waiting_text(), Some("hello"));
     });
     let prompts = |cx: &mut VisualTestContext| {
         backend.settle(&view, cx, |_| true);

@@ -9,6 +9,7 @@ use pi_rpc::remote::relay::{self, Activity};
 use super::super::super::all_sessions::tests::{listed, serve};
 use super::super::super::view::tests::isolated;
 use super::super::super::{PaneKind, SessionKey};
+use super::attaching::{FILE, LONG, images};
 use super::refused::TOLD;
 use super::*;
 
@@ -134,6 +135,65 @@ fn what_is_written_is_kept_with_its_recipient(cx: &mut TestAppContext) {
         ("fix the build".into(), "New session in B".into())
     );
     home.nothing_opened();
+}
+
+/// What goes with it is there too, in the field and in what came back, and
+/// goes with it. Its images are kept in the app's folder only while it needs
+/// them, and one that can't be read any more is told.
+#[gpui::test]
+fn what_is_attached_is_kept(cx: &mut TestAppContext) {
+    in_its_own_app!("what_is_attached_is_kept");
+    let mut home = Home::saving(cx);
+    home.answering(ONE, "look at");
+    home.holds(ONE, true);
+    home.target("command-center-target-0");
+    home.types("look at");
+    home.pastes_image(1);
+    home.keys("enter");
+    home.pastes_image(2);
+    home.pastes_text(LONG);
+    let file = home.attaches("notes.txt");
+    home.holds(ONE, false);
+    home.comes_to_say("One: Its agent didn't take your message");
+    let kept = || {
+        let app = crate::shared::data_dir::app().unwrap();
+        let images = std::fs::read_dir(app.join("command-center"));
+        let images = images.into_iter().flatten().map(|it| it.unwrap().path());
+        images.collect::<Vec<_>>()
+    };
+    home.saved();
+    assert_eq!(kept().len(), 2);
+    let mut home = home.reopens(None);
+    home.nothing_opened();
+    assert_eq!(home.message(), "[Image #1] [Pasted text #1] ");
+    assert!(home.shows(FILE));
+    home.click("command-center-put-back");
+    home.redraw();
+    assert_eq!(
+        home.message(),
+        "[Image #1] [Pasted text #1] \nlook at [Image #2]"
+    );
+    home.keys("enter");
+    let agent = home.workspace.read_with(&home.cx, |ws, _| {
+        ws.panes.values().find_map(|pane| pane.session.clone())
+    });
+    home.agents.push(agent.unwrap());
+    home.back(0);
+    // After the one it refused before the app closed.
+    let sent = home.prompts(0, 2);
+    let says = format!("[Image #1] {LONG} \nlook at [Image #2]\n\nAttached files:\n- {file}");
+    assert_eq!(sent[1]["message"], says);
+    assert_eq!(images(&sent[1]), ["#2", "#1"]);
+    home.saved();
+    assert!(kept().is_empty(), "nothing needs them");
+
+    home.pastes_image(3);
+    home.types("look");
+    home.saved();
+    std::fs::write(&kept()[0], "damaged").unwrap();
+    let mut home = home.reopens(None);
+    assert_eq!(home.message(), "look");
+    home.says("An image of your message couldn't be read again");
 }
 
 /// What is still being dictated isn't written yet: only the user's own words

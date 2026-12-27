@@ -13,6 +13,8 @@ use serde_json::json;
 
 use super::attach::{self, Beside, Tile, chip};
 use super::attachments::Kind;
+use super::command_center::Refused;
+use super::message::{Attached, Message};
 use super::{SessionEvent, SessionView, attachments, builtins};
 use crate::shared::language;
 use gentle_core::commands::PiBuiltin;
@@ -313,14 +315,49 @@ impl SessionView {
         }
     }
 
-    /// [`Self::run_text`], telling what became of it
-    /// ([`SessionEvent::Settled`]): at once when nothing went to the agent.
-    pub(super) fn run_from_outside(&mut self, text: String, cx: &mut Context<Self>) {
-        self.from_outside = true;
-        self.run_text(text.clone(), cx);
-        if std::mem::take(&mut self.from_outside) {
+    /// Why this session can't take what goes with `message`, as far as is known
+    /// without the disk: what [`Self::submit`] refuses, and a file it couldn't
+    /// name to its agent.
+    pub(super) fn unfit(&self, message: &Message, cx: &App) -> Option<String> {
+        let Attached { images, files, .. } = &message.attached;
+        if message.text.starts_with('!') {
+            let carries = !images.is_empty() || !files.is_empty();
+            return carries.then(|| language::text(cx, SHELL_ATTACHMENTS));
+        }
+        if !images.is_empty()
+            && let Some(model) = self.no_image_model()
+        {
+            return Some(image_warning(model, &language::text(cx, IMAGES_REFUSED)));
+        }
+        let unprintable = files.iter().filter_map(|file| {
+            attachments::unprintable(&file.path, &self.cwd, self.runs_on.as_ref())
+        });
+        attachments::rejection_warning(&unprintable.collect::<Vec<_>>())
+    }
+
+    /// Send `message` as [`Self::send`] does the composer's, telling what
+    /// became of it ([`SessionEvent::Settled`]): at once when nothing went to
+    /// the agent.
+    pub(super) fn run_from_outside(&mut self, message: Message, cx: &mut Context<Self>) {
+        self.from_outside = Some(message.id);
+        let text = message.words();
+        // Told apart as written: a paste that starts with `!` or `/` is no
+        // command.
+        let shell = message.text.trim_start().starts_with('!');
+        let Attached {
+            images,
+            files,
+            pasted,
+        } = message.attached;
+        if shell || (images.is_empty() && files.is_empty() && pasted.is_empty()) {
+            self.run_text(text, cx);
+        } else {
+            self.send_prompt_with(self.prompt_message(&text, &files), images, cx);
+            cx.notify();
+        }
+        if let Some(message) = self.from_outside.take() {
             cx.emit(SessionEvent::Settled {
-                text,
+                message,
                 refused: None,
             });
         }
@@ -328,11 +365,10 @@ impl SessionView {
 
     /// `command` is what follows the first `!`.
     fn run_shell(&mut self, command: &str, cx: &mut Context<Self>) {
-        let typed = command;
-        let Some((command, exclude)) = shell_command(typed) else {
+        let Some((command, exclude)) = shell_command(command) else {
             return;
         };
-        let outside = std::mem::take(&mut self.from_outside).then(|| format!("!{typed}"));
+        let outside = self.from_outside.take();
         let command = command.to_string();
         let index = self.live_transcript().start_shell(command.clone());
         self.active_shell = Some(index);
@@ -340,9 +376,9 @@ impl SessionView {
             json!({"type": "bash", "command": command, "excludeFromContext": exclude}),
             cx,
             move |this, result, cx| {
-                if let Some(text) = outside {
-                    let refused = this.refusal(&result);
-                    cx.emit(SessionEvent::Settled { text, refused });
+                if let Some(message) = outside {
+                    let refused = this.refusal(&result).map(Refused::Agent);
+                    cx.emit(SessionEvent::Settled { message, refused });
                 }
                 this.active_shell = None;
                 match result {

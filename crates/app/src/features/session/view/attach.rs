@@ -17,21 +17,25 @@ use crate::shared::{language, ui};
 /// The veil a drop target wears while files are dragged over it.
 pub(crate) const DROP_VEIL: &str = "drop-veil";
 
+/// Asked to drop a tile.
+pub(crate) type Remove = Rc<dyn Fn(Tile, &mut Window, &mut App)>;
+
 /// The strip's tiles: numbered image thumbnails, then the files in the same
-/// tile, then the long pastes, each with its ×, which asks to `remove` it.
-/// None with nothing to show.
+/// tile, then the long pastes, each with its ×, which asks to `remove` it,
+/// when it can be. None with nothing to show.
 pub(crate) fn attach_strip(
     (images, files, pasted): (&[Attachment], &[AttachedFile], &[PastedText]),
-    remove: impl Fn(Tile, &mut Window, &mut App) + 'static,
+    remove: Option<Remove>,
     cx: &App,
 ) -> Option<Div> {
     if images.is_empty() && files.is_empty() && pasted.is_empty() {
         return None;
     }
-    let remove = Rc::new(remove);
     let cross = |id: (&'static str, usize), tile: Tile| {
-        let remove = remove.clone();
-        remove_button(id, move |_, window, cx| remove(tile, window, cx))
+        let remove = remove.clone()?;
+        Some(remove_button(id, move |_, window, cx| {
+            remove(tile, window, cx)
+        }))
     };
     let images = images.iter().enumerate().map(|(ix, attachment)| {
         image_tile(
@@ -41,14 +45,16 @@ pub(crate) fn attach_strip(
         )
         .debug_selector(move || format!("composer-image-{ix}"))
         .child(number_badge(ix + 1))
-        .child(
-            cross(("attachment-remove", ix), Tile::Image(ix))
-                .debug_selector(move || format!("attachment-remove-{ix}"))
-                .aria_label(
-                    language::text(cx, "session.composer.remove_image")
-                        .replace("{}", &(ix + 1).to_string()),
-                )
-                .test_support(),
+        .children(
+            cross(("attachment-remove", ix), Tile::Image(ix)).map(|cross| {
+                cross
+                    .debug_selector(move || format!("attachment-remove-{ix}"))
+                    .aria_label(
+                        language::text(cx, "session.composer.remove_image")
+                            .replace("{}", &(ix + 1).to_string()),
+                    )
+                    .test_support()
+            }),
         )
     });
     let says = language::text(cx, "session.composer.remove");
@@ -61,12 +67,12 @@ pub(crate) fn attach_strip(
         .into();
         file_tile(("file-tile", ix), &file.name, tip, FileStrip::Composer)
             .debug_selector(move || format!("composer-file-{ix}"))
-            .child(
-                cross(("file-remove", ix), Tile::File(ix))
+            .children(cross(("file-remove", ix), Tile::File(ix)).map(|cross| {
+                cross
                     .debug_selector(move || format!("file-remove-{ix}"))
                     .aria_label(format!("{says} {}", file.name))
-                    .test_support(),
-            )
+                    .test_support()
+            }))
     });
     let pastes = pasted.iter().enumerate().map(|(ix, paste)| {
         let unit = if paste.lines == 1 {
@@ -74,13 +80,15 @@ pub(crate) fn attach_strip(
         } else {
             language::text(cx, "session.composer.pasted_lines.other")
         };
-        pasted_card(ix + 1, paste, &unit).child(
-            cross(("pasted-remove", ix), Tile::Pasted(ix))
-                .aria_label(
-                    language::text(cx, "session.composer.remove_pasted")
-                        .replace("{}", &(ix + 1).to_string()),
-                )
-                .test_support(),
+        pasted_card(ix + 1, paste, &unit).children(
+            cross(("pasted-remove", ix), Tile::Pasted(ix)).map(|cross| {
+                cross
+                    .aria_label(
+                        language::text(cx, "session.composer.remove_pasted")
+                            .replace("{}", &(ix + 1).to_string()),
+                    )
+                    .test_support()
+            }),
         )
     });
     Some(
