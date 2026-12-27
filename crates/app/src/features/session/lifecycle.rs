@@ -175,8 +175,13 @@ impl SessionView {
         }
     }
 
-    /// Restart the backend in another folder; the conversation starts fresh.
+    /// Restart the backend in another folder; the conversation starts fresh,
+    /// and a message that waited for the old one comes back. A tab that follows
+    /// another machine's session goes on with it.
     pub fn change_cwd(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote.is_none() {
+            self.give_back_moved(cx);
+        }
         self.paths = std::sync::Arc::new(super::view::PathLookup::new(cwd.clone()));
         self.cwd = cwd;
         // A conversation still waiting to be resumed belongs to the old folder.
@@ -831,9 +836,10 @@ impl SessionView {
     /// when `not` says why it can't, when the tab went on to another
     /// conversation than the one it is for, and when it is unfit for the agent
     /// now that it is known. While an edit of a queued message waits it stays:
-    /// it goes behind those queued again, once the edit ends.
+    /// it goes behind those queued again, once the edit ends. While the turn is
+    /// being stopped too: the stop would take it along.
     pub(super) fn deliver(&mut self, id: u64, not: Option<String>, cx: &mut Context<Self>) {
-        if not.is_none() && self.edit_waiting() {
+        if not.is_none() && (self.edit_waiting() || self.live.stopping.is_some()) {
             return;
         }
         let moved = self.conversation() != self.backend.prompt_for;
@@ -850,6 +856,14 @@ impl SessionView {
             None => self.run_from_outside(message, cx),
         }
         cx.notify();
+    }
+
+    /// Give back the message that waits: its conversation isn't the tab's now.
+    pub(super) fn give_back_moved(&mut self, cx: &mut Context<Self>) {
+        if let Some(message) = &self.backend.pending_prompt {
+            let (id, why) = (message.id, language::text(cx, "command_center.moved"));
+            self.deliver(id, Some(why), cx);
+        }
     }
 
     /// Follow the other machine's session instead of starting a backend:

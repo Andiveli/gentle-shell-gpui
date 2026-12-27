@@ -1606,9 +1606,10 @@ impl SessionView {
 
     /// Stop what is running: a `!command` with `abort_bash` (its `bash`
     /// response then settles the card), the turn with `abort` (the activity
-    /// line reads "stopping…" until it ends). Messages queued for the turn
-    /// come out of the queue and wait in the composer, unsent, ahead of the
-    /// draft, as Pi's own Esc puts them back.
+    /// line reads "stopping…" until it ends or the stop fails, and a message
+    /// from outside waits for it). Messages queued for the turn come out of
+    /// the queue and wait in the composer, unsent, ahead of the draft, as Pi's
+    /// own Esc puts them back.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
         self.stop_then(false, cx);
     }
@@ -1649,24 +1650,34 @@ impl SessionView {
                     let held = (!queued.is_empty())
                         .then(|| this.hold(&queued, Message::only_words(&queued)));
                     this.request(json!({"type": "abort"}), cx, move |this, result, cx| {
+                        // Without a connection a message waits for the next one.
+                        let up = result.is_ok() || this.refusal(&result).is_some();
                         let stopped = this.report(result).is_some();
-                        let Some(held) = held else {
-                            return;
-                        };
-                        this.release(&[held]);
-                        if stopped && send_queued {
+                        let turn = this.live.stopping.take();
+                        if stopped && turn.is_some() && turn == this.turn_since() {
                             // Pi answers `abort` once its turn has ended, maybe
-                            // before this tab has seen that turn end: a new
-                            // prompt, never a steer.
+                            // before this tab has seen that turn end: what goes
+                            // now is a new prompt, never a steer.
+                            this.live_transcript().running = false;
+                            this.transcript.running = false;
+                            this.sync_view(cx);
+                        }
+                        if let Some(held) = held {
+                            this.release(&[held]);
+                        }
+                        if stopped && send_queued && !queued.is_empty() {
                             let draft = Message::only_words(&queued);
                             this.send_prompt_as(queued, draft, false, cx);
-                        } else {
+                        } else if !queued.is_empty() {
                             // Not asked to send them, or the turn may still run
                             // and a send could steer it: the messages wait in
                             // the composer, unsent, ahead of the draft.
                             this.in_window(cx, move |this, window, cx| {
                                 this.put_ahead_of_draft(&queued, window, cx);
                             });
+                        }
+                        if up && !this.awaiting_workspace_snapshot && !this.reconnecting {
+                            this.run_pending_prompt(cx);
                         }
                     });
                 },
@@ -1827,10 +1838,9 @@ impl SessionView {
             }
             if switched {
                 this.session_file = Some(path);
-            } else if resumes && let Some(message) = &this.backend.pending_prompt {
+            } else if resumes {
                 // It waited for the session that isn't resumed.
-                let (id, why) = (message.id, language::text(cx, "command_center.moved"));
-                this.deliver(id, Some(why), cx);
+                this.give_back_moved(cx);
             }
         });
     }
@@ -2041,7 +2051,9 @@ impl SessionView {
         draft: Message,
         cx: &mut Context<Self>,
     ) {
-        let steer = self.transcript.running;
+        // Pi refuses a second prompt while it takes one: a message from outside
+        // that comes right behind another steers its turn.
+        let steer = self.transcript.running || (self.from_outside.is_some() && self.busy());
         self.send_prompt_as(text, draft, steer, cx);
     }
 
