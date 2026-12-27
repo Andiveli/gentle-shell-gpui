@@ -65,7 +65,8 @@ pub use host::{Host, Listener, PairingRequest};
 pub use identity::Identity;
 pub use pairing::{CODE_LIFETIME, CONFIRM_LIFETIME, PairingLink};
 pub use session::{
-    RECONNECTING, RECORD_DROPPED, RESOLVED, RemoteSession, RequestTooLarge, SNAPSHOT,
+    AGENT_REPLACED, RECONNECTING, RECORD_DROPPED, RESOLVED, RemoteSession, RequestTooLarge,
+    SNAPSHOT,
 };
 
 use std::io::Write as _;
