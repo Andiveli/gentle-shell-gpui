@@ -1,6 +1,8 @@
 //! `Render` for the workspace window.
 
 use super::*;
+use crate::features::browser::popover_open;
+use crate::features::command_center::TARGET_MENU;
 use crate::shared::button::ActionButton;
 use crate::shared::language;
 
@@ -103,8 +105,8 @@ impl Workspace {
     }
 
     /// Something over the window holds the keyboard and the pointer: a
-    /// screen, the agents panel, a dialog or sheet, a drag or a browser
-    /// popover. `agents_session` is whether the agents panel is open.
+    /// screen, the agents panel, a dialog or sheet, a drag, a browser popover
+    /// or a link's menu. `agents_session` is whether the agents panel is open.
     pub(super) fn covered(&self, agents_session: bool, window: &mut Window, cx: &mut App) -> bool {
         self.floating_terminal_visible()
             || self.overlay.is_some()
@@ -113,6 +115,10 @@ impl Workspace {
             || window.has_active_sheet(cx)
             || cx.has_active_drag()
             || crate::features::browser::popovers_open(cx)
+            || self.panes.values().any(|pane| {
+                let session = pane.session.as_ref();
+                session.is_some_and(|session| session.read(cx).link_menu_shows(window, cx))
+            })
     }
 
     fn sidebar_handle(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement {
@@ -328,16 +334,12 @@ impl Render for Workspace {
             motion.settled_at = motion.requested_at;
             motion.turned_on = false;
         }
-        // The Command center hides the web pages, and the tools not asked for
-        // there (the plan leaves them out).
+        // The Command center shares the web pages with the tabs, and hides the
+        // tools not asked for there (the plan leaves them out).
         let at_home = self.home.is_some();
-        let maximized = if at_home {
-            None
-        } else {
-            self.maximized_browser(cx)
-        };
+        let maximized = self.maximized_browser(cx);
         let browser_pane_zoom = self.browser_pane_zoom();
-        let show_other_cards = !at_home && maximized.is_none() && browser_pane_zoom.is_none();
+        let show_other_cards = maximized.is_none() && browser_pane_zoom.is_none();
         let active_overlay = plan.overlay.filter(|kind| match kind {
             responsive::Auxiliary::Right => self.sidebar_visible,
             responsive::Auxiliary::Browser => show_other_cards,
@@ -376,11 +378,14 @@ impl Render for Workspace {
         // Native web views would cover a screen or a dialog opened over
         // them, and swallow the pointer while a pane is dragged over them;
         // device cards stop capturing while covered.
+        if !at_home || self.selected_machine.is_some() {
+            // Left open, it went with the Command center.
+            popover_open(TARGET_MENU, false, window, cx);
+        }
         let covered = self.covered(agents_session.is_some(), window, cx);
         // Toasts draw over the pages as well; they don't end pane mode or
         // the leader guide, so they only count for the native views.
-        let devices_covered = covered || !window.notifications(cx).is_empty();
-        let pages_covered = devices_covered || at_home;
+        let pages_covered = covered || !window.notifications(cx).is_empty();
         let home_hides_devices = self.home_hides_devices(cx);
         // A sidebar floating over the panes covers them too, so pane mode
         // ends when one opens.
@@ -433,7 +438,7 @@ impl Render for Workspace {
         self.sync_tab_list(tabs_listed, window, cx);
         let maximized_id = maximized.as_ref().map(|panel| panel.entity_id());
         self.devices.update(cx, |panel, cx| {
-            let concealed = devices_covered
+            let concealed = pages_covered
                 || home_hides_devices
                 || maximized_id.is_some()
                 || panel.responsive_suspended()

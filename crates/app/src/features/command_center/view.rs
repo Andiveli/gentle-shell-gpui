@@ -23,6 +23,7 @@ use super::{
     Chosen, CommandCenter, CommandCenterEvent, KEYS, LINE_MOST, Note, Part, Place, Recipient,
     Standing, Talk,
 };
+use crate::features::browser::popover_open;
 use crate::features::remote;
 use crate::features::session::command_center::{
     Did, Loaded, Needs, QuestionContext, QuestionKind, QuestionOption, SessionQuestion,
@@ -32,6 +33,10 @@ use crate::features::session::{SessionView, now_ms, prose};
 use crate::features::workspace::SessionKey;
 use crate::shared::button::ActionButton;
 use crate::shared::{language, ui};
+
+/// What the menu of who gets the message is called among the open ones
+/// ([`popover_open`]).
+pub const TARGET_MENU: &str = "command-center-target";
 
 /// The lines shown at first of what a session last said, and the most letters
 /// drawn and read out, more than they hold: the rest shows when asked for.
@@ -173,6 +178,7 @@ impl Render for CommandCenter {
         if *self.in_sight.borrow() != focused {
             self.in_sight.take();
         }
+        self.keep_reading(beside);
         let talk = self.render_talk(window, cx);
         let screen = v_flex()
             .id("command-center")
@@ -275,6 +281,17 @@ impl Render for CommandCenter {
 }
 
 impl CommandCenter {
+    /// The panel goes beside the map, or over it in the only column: it is as
+    /// far under the field in both, so what is read of it stays in sight with
+    /// the same scroll.
+    fn keep_reading(&mut self, beside: bool) {
+        match self.beside.replace(beside) {
+            Some(true) if !beside => self.page.set_offset(self.panel_scroll.offset()),
+            Some(false) if beside => self.panel_scroll.set_offset(self.page.offset()),
+            _ => {}
+        }
+    }
+
     /// The screen's size in px at 100 %: as measured last frame, or the
     /// window's on the first one.
     fn available(&self, window: &Window) -> Size<f32> {
@@ -620,6 +637,8 @@ impl CommandCenter {
                     )
                 })
             })
+            // A web page beside the screen would draw over it.
+            .on_open_change(|open, window, cx| popover_open(TARGET_MENU, *open, window, cx))
     }
 
     /// Who can get what is written: a new session in the shown workspace, in

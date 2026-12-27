@@ -10,6 +10,7 @@ mod loading;
 mod map;
 mod motion;
 mod one_input;
+mod pages;
 mod question;
 mod refused;
 mod reopened;
