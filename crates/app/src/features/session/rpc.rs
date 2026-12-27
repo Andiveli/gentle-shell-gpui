@@ -435,16 +435,30 @@ impl SessionView {
     /// recording submits once the commit lands; an empty or failed outcome
     /// removes the provisional, keeps the draft and never submits.
     pub(super) fn apply_voice(&mut self, applied: VoiceApplied, cx: &mut Context<Self>) {
-        if let Some(report) = applied.report {
+        let report = applied.report.map(|report| {
             let words = desktop::voice::Words::read(cx);
-            self.transcript
-                .notice(NoticeLevel::Warning, report.message(&words));
+            report.message(&words)
+        });
+        if let Some(report) = report.clone().filter(|_| !self.voice_lent) {
+            self.transcript.notice(NoticeLevel::Warning, report);
         }
         self.send_desktop(applied.sends, cx);
         // A gap seen while the voice request was in flight is due now that
         // it settled or rolled back.
         let resync = self.desktop.flush_resync();
         self.send_desktop(resync, cx);
+        if self.voice_lent {
+            let error = applied.error.map(super::voice::error_key);
+            cx.emit(SessionEvent::Dictated(super::voice::Dictated {
+                report,
+                error: error.map(|error| language::text(cx, error)),
+                partial: applied.partial,
+                transcript: applied.transcript,
+                over: self.desktop.voice().machine().phase() == VoicePhase::Idle,
+            }));
+            cx.notify();
+            return;
+        }
         if let Some(code) = applied.error {
             let message = language::text(cx, super::voice::error_key(code));
             self.toast(Notification::warning(message), cx);

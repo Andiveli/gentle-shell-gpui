@@ -329,6 +329,7 @@ impl Workspace {
             });
             return;
         }
+        let site = all_sessions::space_site(&self.spaces[space]).id;
         let root = self.spaces[space].root.clone();
         let pane = self.new_agent_pane(root, None, None, false, window, cx);
         let Some(agent) = self.pane_agent(pane, cx) else {
@@ -343,7 +344,8 @@ impl Workspace {
         self.push_tab_in(space, pane);
         self.schedule_save(cx);
         view.update(cx, |view, cx| {
-            view.sent_to_new(SessionKey::Pane(pane), &agent, text, None, window, cx)
+            let key = SessionKey::Pane(pane);
+            view.sent_to_new(key, &agent, text, (&site, None), window, cx)
         });
         cx.notify();
     }
@@ -426,7 +428,7 @@ impl Workspace {
                 view.update(cx, |view, cx| match given {
                     Ok((pane, agent)) => {
                         let key = SessionKey::Pane(pane);
-                        view.sent_to_new(key, &agent, &text, Some(&machine), window, cx)
+                        view.sent_to_new(key, &agent, &text, ("", Some(&machine)), window, cx)
                     }
                     Err(not) => view.started_without(&machine, text, not, window, cx),
                 });

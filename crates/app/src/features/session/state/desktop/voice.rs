@@ -127,6 +127,9 @@ pub(in crate::features::session) struct Voice {
     start_check: Option<StartCheck>,
     /// Resync reads, like the deadline check, can race the worker opening.
     status_for_start: bool,
+    /// How many backends or conversations it was forgotten with: what one of
+    /// them was recording never ends in another.
+    run: u64,
 }
 
 impl Voice {
@@ -160,6 +163,11 @@ impl Voice {
     /// and let the user ask for status again, never a second start.
     pub(in crate::features::session) fn start_unconfirmed(&self) -> bool {
         self.start_check == Some(StartCheck::Unconfirmed)
+    }
+
+    /// Which backend and conversation it is of, as a number never used again.
+    pub(in crate::features::session) fn run(&self) -> u64 {
+        self.run
     }
 
     /// Whether the install confirmation is showing.
@@ -390,6 +398,7 @@ impl Voice {
     pub(in crate::features::session) fn reset(&mut self) {
         *self = Self {
             generation: self.generation + 1,
+            run: self.run + 1,
             ..Self::default()
         };
     }

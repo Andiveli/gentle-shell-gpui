@@ -39,6 +39,15 @@ impl Provisional {
         self.0 = None;
     }
 
+    /// What `input` has without the region: the user's own text.
+    pub fn without(&self, input: &Entity<TextareaState>, cx: &App) -> String {
+        let mut text = input.read(cx).value().to_string();
+        if let Some(range) = self.0.as_ref().and_then(|region| region.range(input, cx)) {
+            text.replace_range(range, "");
+        }
+        text
+    }
+
     /// `input` changed: a region that no longer holds exactly what voice
     /// wrote (a user edit inside it, or before it shifting it) is detached.
     pub fn check(&mut self, input: &Entity<TextareaState>, cx: &App) {
