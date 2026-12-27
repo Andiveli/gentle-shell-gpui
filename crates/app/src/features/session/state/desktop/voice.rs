@@ -479,6 +479,8 @@ impl Voice {
                         return Applied::default();
                     }
                     Action::Stop => self.machine.stop_accepted(),
+                    // The next take, asked for meanwhile, is not the one it ended.
+                    Action::Cancel if self.queued == Some(Action::Start) => true,
                     Action::Cancel => {
                         self.start_check = None;
                         self.machine.cancel_accepted()
@@ -902,6 +904,28 @@ mod tests {
         voice.apply(&mut session, &ok(&next, json!({"ok": true})));
         voice.expire(&mut session, generation);
         assert!(voice.pump(&mut session).sends.is_empty());
+    }
+
+    /// The take ended before its cancel was answered, and the next one was
+    /// asked for meanwhile: the answer isn't about that one.
+    #[test]
+    fn a_late_cancel_answer_leaves_the_next_take_opening() {
+        let (mut voice, mut session) = seeded();
+        voice.apply(
+            &mut session,
+            &event(1, VOICE_UPDATE, status(true, true, false)),
+        );
+        assert!(voice.cancel());
+        let (cancel, _) = sent(&voice.pump(&mut session));
+        voice.apply(
+            &mut session,
+            &event(2, VOICE_UPDATE, status(true, false, false)),
+        );
+        assert!(voice.toggle());
+        voice.apply(&mut session, &ok(&cancel, json!({"ok": true})));
+        assert_eq!(voice.machine().phase(), VoicePhase::Starting);
+        assert_eq!(sent(&voice.pump(&mut session)).1, "voice_start");
+        assert!(voice.recording(), "Esc cancels it");
     }
 
     #[test]
