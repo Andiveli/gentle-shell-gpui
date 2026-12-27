@@ -54,6 +54,15 @@ impl SessionView {
             || (self.reconnecting && !self.listed_asleep(cx))
     }
 
+    /// Whether [`Self::load`] can't bring it: [`Self::out_of_reach`], but for
+    /// one that only waits to attach again to a machine that is there.
+    pub(crate) fn cannot_load(&self, cx: &App) -> bool {
+        self.out_of_reach(cx)
+            && self
+                .served_session()
+                .is_none_or(|(machine, _)| crate::features::remote::out_of_reach(machine, cx))
+    }
+
     /// Whether the tab's agent is a process of its own (a WSL distro's, a
     /// custom command's), by the backend it runs on: a restored tab still
     /// keeps the id of the server session it had before. Unknown until a

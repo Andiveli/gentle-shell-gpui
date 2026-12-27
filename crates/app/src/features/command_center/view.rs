@@ -1027,12 +1027,18 @@ impl CommandCenter {
         let loaded = agent
             .as_ref()
             .map_or(Loaded::No, |agent| agent.read(cx).loaded(cx));
+        // Nothing is known of what it needs until it loads.
+        let unknown = matches!(loaded, Loaded::No | Loaded::Loading);
+        let away = match &agent {
+            Some(agent) => agent.read(cx).cannot_load(cx),
+            None => self.unreached(&key, cx),
+        };
         // Its question already says that it needs the user, and what it does
-        // isn't known while it loads.
+        // isn't known while it loads, or waits to with its machine there.
         let state = entry
             .as_ref()
             .filter(|entry| gone.is_none() && entry.state != SessionState::NeedsYou)
-            .filter(|_| loaded != Loaded::Loading)
+            .filter(|entry| loaded != Loaded::Loading && (!unknown || away || !unreached(entry)))
             .map(|entry| entry_words(entry, cx));
         let mut position = match number {
             Some(number) => language::text(cx, "command_center.position")
@@ -1093,10 +1099,7 @@ impl CommandCenter {
         if let Some(gone) = gone {
             return panel.child(status("command-center-closed", language::text(cx, gone)));
         }
-        // Nothing is known of what it needs until it loads.
-        let unknown = matches!(loaded, Loaded::No | Loaded::Loading);
         if unknown && reading.is_none() && self.asks(&key, cx).is_none() {
-            let away = self.unreached(&key, cx);
             let loading = loaded == Loaded::Loading;
             let say = match (away, loading) {
                 (true, _) => Some("command_center.away"),
@@ -1131,7 +1134,7 @@ impl CommandCenter {
             Some((agent.clone(), label))
         });
         // Its question can be answered, and the rest of it is still to load.
-        let load = (unknown && !self.unreached(&key, cx))
+        let load = (unknown && !away)
             .then(|| self.load_button(key.clone(), loaded == Loaded::Loading, cx));
         let actions = self.part(Part::Actions, h_flex(), cx);
         let actions = self

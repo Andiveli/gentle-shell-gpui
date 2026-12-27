@@ -542,9 +542,9 @@ impl SessionView {
         if self.holds_message() || holds || !due {
             return Loaded::Yes;
         }
-        // Asleep when its machine came back: nothing attached it again, or
-        // nothing answered.
-        if self.reconnecting && self.asleep && self.attaches_when_asked(cx) {
+        // Asleep when its machine came back, awake by now or not: nothing
+        // attached it again, or nothing answered.
+        if self.reconnecting && self.attaches_when_asked(cx) {
             return Loaded::No;
         }
         Loaded::Loading
