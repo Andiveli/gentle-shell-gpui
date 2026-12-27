@@ -81,7 +81,7 @@ https://github.com/user-attachments/assets/08162e48-af73-4b52-9d7e-c6b84f9ced06
 <p align="center"><sub>Nine sessions on two machines. Two need you, and they come first.</sub></p>
 
 - **Write to any session from one box**: start a new one, message one that is running, or say something about one of its subagents. What you didn't send stays there, also after closing the app.
-- **See who needs you, and why**: each question comes with what is happening, what was done and what can go wrong, when the agent says it. Answer it there, without opening the session.
+- **See who needs you, and why**: each question comes with what is happening, what was done and what can go wrong, when the agent says it. Answer it there; the few that need their own tab say so, and **Open session** takes you.
 - **Follow the work on a map**: each session with its project, its to-do and its subagents. When one agent writes to another, a light goes between them.
 - **Reach your other machines**: their sessions are on the same map, and you can start new ones there. A switch for each machine, off at first, lets its agents and the ones here write to each other.
 - **Take it with you**: the phone opens on the same Command center, and you answer from there.
