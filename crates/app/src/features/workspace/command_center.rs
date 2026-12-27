@@ -100,17 +100,6 @@ impl Workspace {
         })
     }
 
-    /// Keep the images of what [`Self::unsent`] saves.
-    pub(super) fn save_unsent_images(&self, cx: &App) {
-        let view = self.command_center.as_ref().map(|(view, _)| view.read(cx));
-        for image in view.iter().flat_map(|view| view.unsent_images()) {
-            let (name, bytes) = (command_center::image_name(image), image.image.bytes());
-            if let Err(err) = workspaces::save_image(&name, bytes) {
-                eprintln!("gentle-shell-gpui: could not save an image: {err}");
-            }
-        }
-    }
-
     /// The session `key`, by what tells it once the app opens again; none
     /// when it is gone, or no longer shows `conversation`.
     fn saved_recipient(

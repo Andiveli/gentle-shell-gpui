@@ -16,7 +16,7 @@ mod view;
 mod voice;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -41,12 +41,11 @@ use crate::features::session::message::{Attached, Message};
 use crate::features::workspace::SessionKey;
 use crate::features::workspaces::{SavedFile, SavedMessage, SavedRecipient, SavedSubagent};
 use crate::shared::language;
-use attach::restored;
+use attach::{can_be_saved, image_name, restored};
 use map::Map;
 use motion::{Turn, Unfolding};
 use voice::{Destination, Dictation};
 
-pub use attach::image_name;
 pub use view::needs_you_text;
 
 /// Its key context.
@@ -126,6 +125,11 @@ pub struct CommandCenter {
     message: Entity<TextareaState>,
     /// What goes with it.
     attached: Attached,
+    /// How many things to attach to it are still being read.
+    reading: usize,
+    /// The images in the app's folder that this screen put there, or read for
+    /// a message ([`Self::drop_images`]).
+    kept: RefCell<HashSet<String>>,
     /// Files are dragged over the screen.
     drop_over: bool,
     _submit: Subscription,
@@ -464,6 +468,8 @@ impl CommandCenter {
             chosen: None,
             message,
             attached: Attached::default(),
+            reading: 0,
+            kept: RefCell::default(),
             drop_over: false,
             _submit: submit,
             voice: None,
@@ -655,7 +661,9 @@ impl CommandCenter {
         let message = |to: Option<&Recipient>, new_in: Option<&String>, (text, with), why| {
             let subagent = to.and_then(|to| to.subagent.as_ref());
             let (text, with): (&str, &Attached) = (text, with);
-            let files = with.files.iter().map(|file| SavedFile {
+            // One that can't be written would leave the whole list unsaved.
+            let files = with.files.iter().filter(|file| can_be_saved(file));
+            let files = files.map(|file| SavedFile {
                 path: file.path.clone(),
                 canonical: file.canonical.clone(),
                 bytes: file.bytes,
@@ -715,6 +723,8 @@ impl CommandCenter {
     ) {
         for (message, key, new_in) in messages {
             let (wrote, lost) = restored(&message);
+            let images = wrote.attached.images.iter().map(image_name);
+            self.kept.borrow_mut().extend(images);
             let lost = lost.then(|| language::text(cx, "command_center.refused.image_lost"));
             let to = key.map(|key| {
                 let talk = Talk {
@@ -1548,7 +1558,7 @@ impl CommandCenter {
             return;
         }
         let message = self.composed(cx);
-        if message.is_blank() {
+        if message.is_blank() && self.reading == 0 {
             return;
         }
         // Also with the button, to go on writing.
@@ -1571,6 +1581,11 @@ impl CommandCenter {
     ) {
         self.note = None;
         cx.notify();
+        if self.reading > 0 {
+            let why = language::text(cx, "command_center.refused.reading");
+            self.refused(why, cx);
+            return;
+        }
         let Attached { images, files, .. } = &message.attached;
         if let Some((talk, question)) = to.answers {
             if !images.is_empty() || !files.is_empty() {
@@ -1835,7 +1850,15 @@ impl CommandCenter {
         let Some(why) = refused else {
             return;
         };
-        self.unsaid(key, &way.message.summary(), cx);
+        // The map knows it by its words. One that still waited was never told
+        // there, and with the same words sent again after it, those stay.
+        let words = way.message.summary();
+        let told = self.on_the_way[at..].iter().filter(|it| it.waits.is_none());
+        let mut told = told.filter(|it| it.key == *key);
+        let again = told.any(|it| it.message.summary() == words);
+        if way.waits.is_none() && !again {
+            self.unsaid(key, &words, cx);
+        }
         let of =
             |note: &mut Note| !note.refused && note.to.as_ref().or(note.open.as_ref()) == Some(key);
         self.note.take_if(of);

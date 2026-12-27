@@ -833,6 +833,7 @@ impl SessionView {
                 | BackendStatus::FolderMissing => return Err(NotTaken::Stopped),
             };
         self.backend.pending_prompt = Some(message);
+        self.backend.prompt_for = self.conversation();
         if !waits {
             self.run_pending_prompt(cx);
             return Ok(Taken::Now);

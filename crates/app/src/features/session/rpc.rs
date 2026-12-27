@@ -1777,12 +1777,17 @@ impl SessionView {
     pub fn open_session(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let same = self.session_file().as_ref() == Some(&path);
         let command = json!({"type": "switch_session", "sessionPath": path});
-        self.switch(command, same, cx, move |this, switched, _| {
-            if this.backend.pending_session.as_ref() == Some(&path) {
+        self.switch(command, same, cx, move |this, switched, cx| {
+            let resumes = this.backend.pending_session.as_ref() == Some(&path);
+            if resumes {
                 this.backend.pending_session = None;
             }
             if switched {
                 this.session_file = Some(path);
+            } else if resumes && let Some(message) = &this.backend.pending_prompt {
+                // It waited for the session that isn't resumed.
+                let (id, why) = (message.id, language::text(cx, "command_center.moved"));
+                this.deliver(id, Some(why), cx);
             }
         });
     }

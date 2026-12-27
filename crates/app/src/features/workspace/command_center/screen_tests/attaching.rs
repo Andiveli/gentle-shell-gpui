@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use gpui_kit::{ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat};
+use gpui_kit::{
+    ClipboardEntry, ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat, Window,
+};
 use pi_rpc::remote::relay::{self, Activity};
 
 use super::super::super::all_sessions::tests::listed;
@@ -22,9 +24,11 @@ pub(super) const LONG: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven";
 const FIELD: &str = "command-center-message";
 const IMAGE: &str = "composer-image-0";
 pub(super) const FILE: &str = "composer-file-0";
+/// What an image or a file sent before it was read is told.
+pub(super) const UNREAD: &str = "Something you attached was still being read";
 
 /// A PNG as far as its first bytes say; `n` tells it from any other.
-fn png(n: u8) -> Vec<u8> {
+pub(super) fn png(n: u8) -> Vec<u8> {
     [b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".as_slice(), &[n]].concat()
 }
 
@@ -38,6 +42,22 @@ impl Home {
     pub(super) fn pastes_image(&mut self, n: u8) {
         let image = Image::from_bytes(ImageFormat::Png, png(n));
         self.pastes(ClipboardItem::new_image(&image));
+    }
+
+    /// Paste the image `n`, and `then` before it is read.
+    pub(super) fn pastes_image_and(
+        &mut self,
+        n: u8,
+        then: impl FnOnce(&mut Window, &mut gpui_kit::App),
+    ) {
+        let image = Image::from_bytes(ImageFormat::Png, png(n));
+        self.cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_image(&image));
+            window.dispatch_keystroke(Keystroke::parse(PASTE).unwrap(), cx);
+        });
+        self.cx.update(then);
+        self.cx.run_until_parked();
+        self.redraw();
     }
 
     pub(super) fn pastes_text(&mut self, text: &str) {
@@ -297,6 +317,101 @@ fn a_refusal_gives_everything_back(cx: &mut TestAppContext) {
     home.keys("enter");
     let sent = home.prompts(ONE, 3);
     assert_eq!(images(&sent[2]), ["#2", "#1"]);
+}
+
+/// Sent while an image is still being read, nothing goes without it: the
+/// screen says why, and with it read all of it goes together.
+#[gpui::test]
+fn nothing_goes_without_what_is_still_being_read(cx: &mut TestAppContext) {
+    for text in ["look", ""] {
+        let mut home = Home::new(cx);
+        home.target("command-center-target-0");
+        home.types(text);
+        home.pastes_image_and(1, |window, cx| {
+            window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+        });
+        assert!(home.sent(ONE, 0).is_empty(), "{text:?}");
+        assert!(home.shows(IMAGE));
+        home.says(UNREAD);
+        home.keys("enter");
+        let sent = home.prompts(ONE, 1);
+        assert_eq!(images(&sent[0]), ["#1"]);
+        home.nothing_attached();
+        home.quiet_about(UNREAD);
+    }
+}
+
+/// Of one paste, what is refused is told also when the rest is attached.
+#[gpui::test]
+fn a_paste_tells_what_of_it_is_refused(cx: &mut TestAppContext) {
+    let mut home = Home::new(cx);
+    let file = home.dir.0.join("notes.txt");
+    std::fs::write(&file, "x").unwrap();
+    let folder = home.dir.0.join("shots");
+    std::fs::create_dir(&folder).unwrap();
+    let image = |bytes: Vec<u8>| Image::from_bytes(ImageFormat::Png, bytes);
+    for (image, path, attached, why) in [
+        (image(b"nothing".to_vec()), file, FILE, "is not a PNG"),
+        (image(png(1)), folder, IMAGE, "shots is a folder"),
+    ] {
+        let entries = vec![
+            ClipboardEntry::Image(image),
+            ClipboardEntry::ExternalPaths(ExternalPaths(vec![path].into())),
+        ];
+        home.pastes(ClipboardItem { entries });
+        assert!(home.shows(attached), "{why}");
+        home.says(why);
+    }
+}
+
+/// A file under a folder whose name is no text, or that is a link to one there,
+/// can't be saved with the message: it is refused as it is attached.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_file_whose_path_can_not_be_saved_is_refused(cx: &mut TestAppContext) {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut home = Home::new(cx);
+    let folder = std::ffi::OsStr::from_bytes(b"caf\xe9");
+    let folder = home.dir.0.join(folder);
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("notes.txt");
+    std::fs::write(&file, "x").unwrap();
+    let link = home.dir.0.join("link.txt");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    for (path, name) in [(file, "notes.txt"), (link, "link.txt")] {
+        home.drops_file(&path);
+        home.says(&format!(
+            "{name} is not valid UTF-8; rename it to attach it."
+        ));
+        assert!(!home.shows(FILE));
+    }
+}
+
+/// Its agent ends while the files of a message are looked for, and this screen
+/// sees it before they were: the message comes back once.
+#[gpui::test]
+fn one_taken_back_while_its_files_are_looked_for_comes_once(cx: &mut TestAppContext) {
+    let mut home = Home::new(cx);
+    home.target("command-center-target-0");
+    home.types("read it");
+    home.attaches("notes.txt");
+    let agent = home.agents[ONE].clone();
+    home.cx.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+    });
+    assert!(agent.read_with(&home.cx, |agent, _| agent.holds_message()));
+    home.cx.update(|window, cx| {
+        agent.update(cx, |agent, cx| {
+            agent.handle_batch([Incoming::Exited(Some(1))], window, cx)
+        });
+    });
+    home.cx.update(|window, _| window.refresh());
+    let held = agent.read_with(&home.cx, |agent, _| agent.holds_message());
+    assert!(!held, "the screen took it back before the files were found");
+    home.redraw();
+    assert_eq!(home.message(), "read it");
+    assert!(home.shows(FILE));
+    assert_eq!(home.heard_of("command-center-put-back").len(), 0);
 }
 
 /// What a session's composer refuses is refused with the same words, and

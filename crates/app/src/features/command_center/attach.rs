@@ -15,8 +15,23 @@ use crate::features::session::message::{Attached, Message};
 use crate::features::workspaces::{self, SavedMessage};
 
 /// What `image` is kept as while its message isn't sent.
-pub fn image_name(image: &Attachment) -> String {
+pub(super) fn image_name(image: &Attachment) -> String {
     format!("{:016x}", image.key)
+}
+
+/// Whether `file` can be saved with its message, in a list that is text.
+pub(super) fn can_be_saved(file: &AttachedFile) -> bool {
+    file.path.to_str().is_some() && file.canonical.to_str().is_some()
+}
+
+/// Read `path`. Who gets it may change: only the file's own name is judged
+/// now, and how its path reads in their folder once it is sent.
+fn load(path: PathBuf) -> Result<Loaded, Rejection> {
+    let folder = path.parent().unwrap_or(Path::new(""));
+    match attachments::load_path(&path, folder, None)? {
+        Loaded::File(file) if !can_be_saved(&file) => Err(Rejection::NotUtf8 { name: file.name }),
+        loaded => Ok(loaded),
+    }
 }
 
 /// The message that was saved as `saved`, and whether an image of it couldn't
@@ -47,8 +62,36 @@ pub(super) fn restored(saved: &SavedMessage) -> (Message, bool) {
 }
 
 impl CommandCenter {
+    /// Keep in the app's folder the images of every message that is saved,
+    /// unsent.
+    pub fn keep_images(&self) {
+        let mut kept = self.kept.borrow_mut();
+        for image in self.unsent_images() {
+            let name = image_name(image);
+            match workspaces::save_image(&name, image.image.bytes()) {
+                Ok(true) => _ = kept.insert(name),
+                // It was there: who else needs it isn't known.
+                Ok(false) => {}
+                Err(err) => eprintln!("gentle-shell-gpui: could not save an image: {err}"),
+            }
+        }
+    }
+
+    /// Drop from the app's folder the images that no message of `saved`, the
+    /// list just written, has any more. Only the ones this screen put there or
+    /// read for a message: of any other, something may still need it.
+    pub fn drop_images(&self, saved: &[SavedMessage]) {
+        self.kept.borrow_mut().retain(|name| {
+            let needed = saved.iter().any(|message| message.images.contains(name));
+            if !needed {
+                workspaces::remove_image(name);
+            }
+            needed
+        });
+    }
+
     /// The images of every message that is saved, unsent.
-    pub fn unsent_images(&self) -> impl Iterator<Item = &Attachment> {
+    pub(super) fn unsent_images(&self) -> impl Iterator<Item = &Attachment> {
         let returned = self.returned.iter().map(|back| &back.message);
         let starting = self.starting.iter().map(|start| &start.message);
         let apart = returned.chain(starting).map(|message| &message.attached);
@@ -107,11 +150,20 @@ impl CommandCenter {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reading -= 1;
         let mut beside = self.attached.beside(&self.message);
-        let refused = beside.attach(loaded, window, cx);
-        self.note = refused.map(Note::refused);
+        // What another part of the same paste was told stays.
+        if let Some(why) = beside.attach(loaded, window, cx) {
+            self.note = Some(Note::refused(why));
+        }
         self.focus_message(window, cx);
         self.edited(cx);
+    }
+
+    /// Something to attach is about to be read, for [`Self::attach`].
+    fn starts_reading(&mut self) {
+        self.reading += 1;
+        self.note = None;
     }
 
     pub(super) fn attach_paths(
@@ -123,12 +175,7 @@ impl CommandCenter {
         if paths.is_empty() {
             return;
         }
-        // Who gets them may change: only the file's own name is judged now,
-        // and how its path reads in their folder once it is sent.
-        let load = |path: PathBuf| {
-            let folder = path.parent().unwrap_or(Path::new(""));
-            attachments::load_path(&path, folder, None)
-        };
+        self.starts_reading();
         let load = move || paths.into_iter().map(load).collect();
         attach::read(load, Self::attach, window, cx);
     }
@@ -153,6 +200,7 @@ impl CommandCenter {
             return kept;
         };
         if !images.is_empty() {
+            self.starts_reading();
             attach::read_copied(images, Self::attach, window, cx);
         }
         self.attach_paths(paths, window, cx);

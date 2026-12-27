@@ -128,6 +128,8 @@ pub(super) struct Backend {
     pub(super) stderr: VecDeque<String>,
     /// Sent once the backend is up (`--prompt`).
     pub(super) pending_prompt: Option<Message>,
+    /// The conversation it is for ([`super::SessionView::conversation`]).
+    pub(super) prompt_for: u64,
     /// Resumed once the backend is up (a session opened from another project).
     pub(super) pending_session: Option<PathBuf>,
     /// The file the current start is resuming, kept after `pending_session` is
@@ -181,6 +183,7 @@ impl Backend {
             version: None,
             stderr: VecDeque::new(),
             pending_prompt: prompt.map(Message::from),
+            prompt_for: 0,
             pending_session: None,
             launching_session: None,
             restart_pending: false,

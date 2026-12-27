@@ -1,7 +1,7 @@
 //! S51: what is written and wasn't sent is there after the app closes and
 //! opens again, for who it was for, and goes to nobody by itself.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{AppContext as _, WindowOptions};
 use pi_rpc::remote::relay::{self, Activity};
@@ -9,7 +9,7 @@ use pi_rpc::remote::relay::{self, Activity};
 use super::super::super::all_sessions::tests::{listed, serve};
 use super::super::super::view::tests::isolated;
 use super::super::super::{PaneKind, SessionKey};
-use super::attaching::{FILE, LONG, images};
+use super::attaching::{FILE, LONG, images, png};
 use super::refused::TOLD;
 use super::*;
 
@@ -55,6 +55,11 @@ impl Home {
     /// The app closes, which saves, and opens again, in `folder` if any.
     fn reopens(mut self, folder: Option<&Path>) -> Self {
         act(&self.workspace, &mut self.cx, |ws, _, cx| ws.save_now(cx));
+        self.opens_again(folder)
+    }
+
+    /// The same with what was saved before.
+    fn opens_again(mut self, folder: Option<&Path>) -> Self {
         self.agents.clear();
         self.started.set(0);
         let folder = folder.map(Path::to_owned);
@@ -90,6 +95,132 @@ impl Home {
             ws.spaces.iter().map(|space| of(&space.tabs)).collect()
         })
     }
+}
+
+/// The images kept in the app's folder.
+fn kept() -> Vec<PathBuf> {
+    let app = crate::shared::data_dir::app().unwrap();
+    let images = std::fs::read_dir(app.join("command-center"));
+    let images = images.into_iter().flatten().map(|it| it.unwrap().path());
+    images.collect()
+}
+
+/// As long as [`png`]'s, and no image: what is on disk is as long as it was.
+const DAMAGED: &str = "damaged, no image";
+
+/// One cut short, as a power loss leaves it, is written again.
+#[gpui::test]
+fn an_image_cut_short_is_written_again(cx: &mut TestAppContext) {
+    in_its_own_app!("an_image_cut_short_is_written_again");
+    let mut home = Home::saving(cx);
+    home.pastes_image(1);
+    home.saved();
+    let path = kept().remove(0);
+    assert_eq!(std::fs::read(&path).unwrap(), png(1));
+    std::fs::write(&path, &png(1)[..9]).unwrap();
+    home.types("look");
+    home.saved();
+    assert_eq!(std::fs::read(&path).unwrap(), png(1));
+}
+
+/// Nobody else on this computer reads them.
+#[cfg(unix)]
+#[gpui::test]
+fn kept_images_are_private(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    in_its_own_app!("kept_images_are_private");
+    let mut home = Home::saving(cx);
+    home.pastes_image(1);
+    home.saved();
+    let mode = std::fs::metadata(&kept()[0]).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+/// One that couldn't be read as the app opened stays on disk, whatever is
+/// saved after.
+#[gpui::test]
+fn an_image_that_could_not_be_read_stays(cx: &mut TestAppContext) {
+    in_its_own_app!("an_image_that_could_not_be_read_stays");
+    let mut home = Home::saving(cx);
+    home.pastes_image(1);
+    home.saved();
+    std::fs::write(&kept()[0], DAMAGED).unwrap();
+    let mut home = home.reopens(None);
+    home.says("An image of your message couldn't be read again");
+    let unread = kept();
+    assert_eq!(unread.len(), 1);
+    home.pastes_image(2);
+    home.saved();
+    assert_eq!(kept().len(), 2);
+    home.keys(SELECT_ALL);
+    home.keys("backspace");
+    home.saved();
+    assert_eq!(
+        kept(),
+        unread,
+        "only the other one is known not to be needed"
+    );
+}
+
+/// The list can't be read as the app opens: the images it names stay, also one
+/// that is attached again and removed.
+#[gpui::test]
+fn the_images_of_an_unreadable_list_stay(cx: &mut TestAppContext) {
+    in_its_own_app!("the_images_of_an_unreadable_list_stay");
+    let mut home = Home::saving(cx);
+    home.pastes_image(1);
+    home.saved();
+    let list = crate::shared::data_dir::app().unwrap();
+    std::fs::write(list.join("workspaces.json"), "{ not json").unwrap();
+    let mut home = home.opens_again(None);
+    assert_eq!(home.message(), "");
+    home.types("look");
+    home.saved();
+    assert_eq!(kept().len(), 1, "its .unreadable copy names it");
+    home.pastes_image(1);
+    home.saved();
+    home.keys(SELECT_ALL);
+    home.keys("backspace");
+    home.saved();
+    assert_eq!(kept().len(), 1);
+}
+
+/// A file whose path is no text can't be in the list, which is saved with all
+/// the rest.
+#[cfg(unix)]
+#[gpui::test]
+fn a_file_that_can_not_be_saved_stops_nothing(cx: &mut TestAppContext) {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use crate::features::workspaces::{SavedFile, SavedMessage, SavedRecipient};
+    in_its_own_app!("a_file_that_can_not_be_saved_stops_nothing");
+    let mut home = Home::saving(cx);
+    let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/caf\xe9/notes.txt"));
+    let fine = PathBuf::from("/cafe/notes.txt");
+    let file = |path: &PathBuf, canonical: &PathBuf| SavedFile {
+        path: path.clone(),
+        canonical: canonical.clone(),
+        bytes: 1,
+    };
+    let message = SavedMessage {
+        text: "read them".into(),
+        to: SavedRecipient::New,
+        name: String::new(),
+        subagent: None,
+        why: None,
+        images: Vec::new(),
+        files: vec![file(&odd, &odd), file(&fine, &odd), file(&fine, &fine)],
+        pasted: Vec::new(),
+    };
+    act(&home.workspace, &mut home.cx, |ws, window, cx| {
+        ws.restore_unsent(vec![message], window, cx);
+        ws.schedule_save(cx);
+    });
+    let saved = home.saved();
+    assert_eq!(saved[0]["text"], "read them");
+    let files = saved[0]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{saved}");
+    assert_eq!(files[0]["canonical"], "/cafe/notes.txt");
 }
 
 /// For a session, one of its subagents or a new one in another workspace: it
@@ -155,12 +286,6 @@ fn what_is_attached_is_kept(cx: &mut TestAppContext) {
     let file = home.attaches("notes.txt");
     home.holds(ONE, false);
     home.comes_to_say("One: Its agent didn't take your message");
-    let kept = || {
-        let app = crate::shared::data_dir::app().unwrap();
-        let images = std::fs::read_dir(app.join("command-center"));
-        let images = images.into_iter().flatten().map(|it| it.unwrap().path());
-        images.collect::<Vec<_>>()
-    };
     home.saved();
     assert_eq!(kept().len(), 2);
     let mut home = home.reopens(None);
@@ -190,7 +315,7 @@ fn what_is_attached_is_kept(cx: &mut TestAppContext) {
     home.pastes_image(3);
     home.types("look");
     home.saved();
-    std::fs::write(&kept()[0], "damaged").unwrap();
+    std::fs::write(&kept()[0], DAMAGED).unwrap();
     let mut home = home.reopens(None);
     assert_eq!(home.message(), "look");
     home.says("An image of your message couldn't be read again");

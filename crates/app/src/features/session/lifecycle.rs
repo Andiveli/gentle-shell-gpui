@@ -782,11 +782,16 @@ impl SessionView {
     }
 
     /// Send the message that waits, now that its agent can get it. Its files
-    /// are looked for first, off the UI thread, and it goes on waiting.
+    /// are looked for first, off the UI thread, and it goes on waiting. So does
+    /// one with images while a session is resumed: its model decides, and its
+    /// state, asked for then, comes here again.
     pub(super) fn run_pending_prompt(&mut self, cx: &mut Context<Self>) {
         let Some(message) = &self.backend.pending_prompt else {
             return;
         };
+        if !message.attached.images.is_empty() && self.backend.pending_session.is_some() {
+            return;
+        }
         let (id, files) = (message.id, message.attached.files.clone());
         if files.is_empty() {
             self.deliver(id, None, cx);
@@ -800,7 +805,10 @@ impl SessionView {
             let _ = this.update(cx, |this, cx| {
                 // Lost meanwhile, it goes once it is back.
                 let lost = this.awaiting_workspace_snapshot || this.reconnecting;
-                if this.link().is_some() && !lost {
+                if this.stopped() {
+                    let why = language::text(cx, "command_center.refused.stopped");
+                    this.deliver(id, Some(why), cx);
+                } else if this.link().is_some() && !lost {
                     this.deliver(id, gone, cx);
                 }
             });
@@ -808,14 +816,18 @@ impl SessionView {
         .detach();
     }
 
-    /// Send the message `id`, if it is still the one that waits. With files
-    /// `gone`, or unfit for the agent now that it is known, it goes back.
-    fn deliver(&mut self, id: u64, gone: Option<String>, cx: &mut Context<Self>) {
+    /// Send the message `id`, if it is still the one that waits. It goes back
+    /// when `not` says why it can't, when the tab went on to another
+    /// conversation than the one it is for, and when it is unfit for the agent
+    /// now that it is known.
+    pub(super) fn deliver(&mut self, id: u64, not: Option<String>, cx: &mut Context<Self>) {
+        let moved = self.conversation() != self.backend.prompt_for;
         let waiting = &mut self.backend.pending_prompt;
         let Some(message) = waiting.take_if(|message| message.id == id) else {
             return;
         };
-        match gone.or_else(|| self.unfit(&message, cx)) {
+        let moved = moved.then(|| language::text(cx, "command_center.moved"));
+        match not.or(moved).or_else(|| self.unfit(&message, cx)) {
             Some(why) => cx.emit(SessionEvent::Settled {
                 message: id,
                 refused: Some(Refused::Unfit(why)),

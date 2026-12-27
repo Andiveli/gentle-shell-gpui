@@ -110,20 +110,31 @@ fn images_dir() -> Option<PathBuf> {
     crate::shared::data_dir::app().map(|dir| dir.join("command-center"))
 }
 
-/// Keep an image's `bytes` as `name`, which says what they are: one already
-/// kept isn't written again.
-pub fn save_image(name: &str, bytes: &[u8]) -> std::io::Result<()> {
+/// Keep an image's `bytes` as `name`, which says what they are, for its owner
+/// alone to read: one already kept, whole, isn't written again. Whether there
+/// was none by that name.
+pub fn save_image(name: &str, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::Write as _;
     let Some(dir) = images_dir() else {
-        return Ok(());
+        return Ok(false);
     };
     let path = dir.join(name);
-    if path.is_file() {
-        return Ok(());
+    let there = std::fs::metadata(&path).ok();
+    if there
+        .as_ref()
+        .is_some_and(|it| it.len() == bytes.len() as u64)
+    {
+        return Ok(false);
     }
     std::fs::create_dir_all(&dir)?;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&tmp)?.write_all(bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(there.is_none())
 }
 
 /// The bytes kept as `name`, if they are there.
@@ -131,15 +142,10 @@ pub fn load_image(name: &str) -> Option<Vec<u8>> {
     std::fs::read(images_dir()?.join(name)).ok()
 }
 
-/// Drop the images that no message of `state`, which was saved, has any more.
-pub fn keep_images(state: &SavedState) {
-    let kept = images_dir().and_then(|dir| std::fs::read_dir(dir).ok());
-    for image in kept.into_iter().flatten().flatten() {
-        let name = image.file_name();
-        let mut messages = state.command_center.iter();
-        if !messages.any(|message| message.images.iter().any(|it| name == it.as_str())) {
-            let _ = std::fs::remove_file(image.path());
-        }
+/// Drop the image kept as `name`.
+pub fn remove_image(name: &str) {
+    if let Some(dir) = images_dir() {
+        let _ = std::fs::remove_file(dir.join(name));
     }
 }
 

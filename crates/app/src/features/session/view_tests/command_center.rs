@@ -720,13 +720,129 @@ fn images_wait_until_the_model_is_known(cx: &mut TestAppContext) {
     }
 }
 
-/// Its agent stops while the files of a message are looked for: the message
-/// still waits, to be taken back.
+/// What the view told of the messages it was given: the id of each, and why it
+/// didn't go.
+#[cfg(unix)]
+type Told = Rc<RefCell<Vec<(u64, Option<Refused>)>>>;
+
+#[cfg(unix)]
+fn settled(
+    view: &Entity<SessionView>,
+    cx: &mut VisualTestContext,
+) -> (Told, gpui_kit::Subscription) {
+    let settled = Told::default();
+    let told = settled.clone();
+    let telling = cx.update(|_, cx| {
+        cx.subscribe(view, move |_, event, _| {
+            if let SessionEvent::Settled { message, refused } = event {
+                told.borrow_mut().push((*message, refused.clone()));
+            }
+        })
+    });
+    (settled, telling)
+}
+
+#[cfg(unix)]
+const MOVED: &str = "Its tab shows another conversation now.";
+
+/// `told` is only of `message`, which came back because `why`.
+#[cfg(unix)]
+#[track_caller]
+fn came_back(told: &Told, message: u64, why: &str) {
+    match &told.borrow()[..] {
+        [(id, Some(Refused::Unfit(told)))] if *id == message => {
+            assert!(told.starts_with(why), "{told}")
+        }
+        told => panic!("{told:?}"),
+    }
+}
+
+/// The tab goes on to another conversation while a message waits, for its files
+/// or for the model of its agent: it goes to nobody, and comes back.
 #[cfg(unix)]
 #[gpui::test]
-fn a_message_waits_while_its_files_are_looked_for(cx: &mut TestAppContext) {
-    let (view, cx) = tab(cx);
-    let backend = Backend::start(&view, cx);
+fn a_message_goes_only_to_the_conversation_it_was_for(cx: &mut TestAppContext) {
+    for for_files in [true, false] {
+        let (view, cx) = tab(cx);
+        let (told, _telling) = settled(&view, cx);
+        let message = match for_files {
+            true => with_file("read"),
+            false => with_image("read [Image #1]"),
+        };
+        let id = message.id;
+        let up = for_files.then(|| Backend::start(&view, cx));
+        view.update_in(cx, |view, window, cx| {
+            view.send_message(message, window, cx).unwrap();
+        });
+        let backend = up.unwrap_or_else(|| Backend::start(&view, cx));
+        view.update_in(cx, |view, window, cx| {
+            if !for_files {
+                view.workspace_linked(cx);
+            }
+            view.new_session(window, cx);
+        });
+        backend.settle(&view, cx, |read| read.contains(&"new_session".into()));
+        backend.settle(&view, cx, |_| true);
+        let sent = read_commands(&backend).into_iter();
+        let sent: Vec<_> = sent.filter(|it| it["type"] == "prompt").collect();
+        assert!(sent.is_empty(), "files: {for_files}, {sent:?}");
+        came_back(&told, id, MOVED);
+        assert!(!view.read_with(cx, |view, _| view.holds_message()));
+        backend.stop(&view, cx);
+    }
+}
+
+/// With a session to resume, the model that takes the images or doesn't is that
+/// one's, not the one of the blank session its agent starts in.
+#[cfg(unix)]
+#[gpui::test]
+fn images_wait_for_the_model_of_the_session_to_resume(cx: &mut TestAppContext) {
+    for goes in [true, false] {
+        let (view, cx) = tab(cx);
+        let (told, _telling) = settled(&view, cx);
+        let message = with_image("[Image #1]");
+        let id = message.id;
+        view.update_in(cx, |view, window, cx| {
+            view.send_message(message, window, cx).unwrap();
+        });
+        let backend = Backend::start(&view, cx);
+        let model = |name: &str, images: bool| {
+            let input = if images {
+                json!(["text", "image"])
+            } else {
+                json!(["text"])
+            };
+            let state = json!({"model": {"id": name, "name": name, "input": input}});
+            std::fs::write(backend.dir.join("state.json"), state.to_string()).unwrap();
+        };
+        model("Blank", !goes);
+        view.update(cx, |view, cx| {
+            view.backend.pending_session = Some("saved.jsonl".into());
+            view.workspace_linked(cx);
+        });
+        // Nothing it answered is read here until it has the switch.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !backend.read().contains(&"switch_session".into()) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        model("Resumed", goes);
+        let asked = |read: &[String]| read.iter().filter(|kind| *kind == "get_state").count();
+        backend.settle(&view, cx, |read| asked(read) > 1);
+        backend.settle(&view, cx, |_| true);
+        let sent = read_commands(&backend).into_iter();
+        let sent = sent.filter(|it| it["type"] == "prompt").count();
+        assert_eq!(sent, usize::from(goes));
+        match goes {
+            true => assert_eq!(*told.borrow(), [(id, None)]),
+            false => came_back(&told, id, "Resumed does not accept images."),
+        }
+        backend.stop(&view, cx);
+    }
+}
+
+#[cfg(unix)]
+fn with_file(text: &str) -> Message {
     let path = std::env::current_exe().unwrap();
     let file = AttachedFile {
         name: "app".into(),
@@ -738,16 +854,62 @@ fn a_message_waits_while_its_files_are_looked_for(cx: &mut TestAppContext) {
         files: vec![file],
         ..Attached::default()
     };
+    Message::new(text, attached)
+}
+
+/// Taken back while its files are looked for, as the Command center does when
+/// it sees that its agent ended, it isn't told again. While its connection is
+/// lost it goes on waiting.
+#[cfg(unix)]
+#[gpui::test]
+fn a_message_taken_back_is_not_told_again(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let backend = Backend::start(&view, cx);
+    let (told, _telling) = settled(&view, cx);
     let up = view.update_in(cx, |view, window, cx| {
-        let sent = view.send_message(Message::new("read", attached), window, cx);
+        view.send_message(with_file("read"), window, cx).unwrap();
+        let up = std::mem::replace(&mut view.backend.status, BackendStatus::Exited(None));
+        assert_eq!(view.take_waiting_message().unwrap().text, "read");
+        up
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        assert!(!view.holds_message());
+        view.backend.status = up;
+        view.send_message(with_file("again"), window, cx).unwrap();
+        view.reconnecting = true;
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |view, _| view.waiting_text().map(str::to_string)),
+        Some("again".into())
+    );
+    assert!(told.borrow().is_empty());
+    backend.stop(&view, cx);
+}
+
+/// Its agent stops while the files of a message are looked for: the message
+/// comes back, once, and nothing of it waits.
+#[cfg(unix)]
+#[gpui::test]
+fn a_message_waits_while_its_files_are_looked_for(cx: &mut TestAppContext) {
+    let (view, cx) = tab(cx);
+    let backend = Backend::start(&view, cx);
+    let (told, _telling) = settled(&view, cx);
+    let message = with_file("read");
+    let id = message.id;
+    let up = view.update_in(cx, |view, window, cx| {
+        let sent = view.send_message(message, window, cx);
         assert_eq!(sent, Ok(Taken::Now));
+        assert_eq!(view.waiting_text(), Some("read"));
         std::mem::replace(&mut view.backend.status, BackendStatus::Exited(None))
     });
     cx.run_until_parked();
     view.update(cx, |view, _| {
-        assert_eq!(view.waiting_text(), Some("read"));
+        assert_eq!(view.waiting_text(), None);
         view.backend.status = up;
     });
+    came_back(&told, id, "Its agent isn't running.");
     backend.stop(&view, cx);
 }
 
