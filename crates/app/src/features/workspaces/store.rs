@@ -119,11 +119,8 @@ pub fn save_image(name: &str, bytes: &[u8]) -> std::io::Result<bool> {
         return Ok(false);
     };
     let path = dir.join(name);
-    let there = std::fs::metadata(&path).ok();
-    if there
-        .as_ref()
-        .is_some_and(|it| it.len() == bytes.len() as u64)
-    {
+    let there = std::fs::read(&path).ok();
+    if there.as_deref() == Some(bytes) {
         return Ok(false);
     }
     std::fs::create_dir_all(&dir)?;

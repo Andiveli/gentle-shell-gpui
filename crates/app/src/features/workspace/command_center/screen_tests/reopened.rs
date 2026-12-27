@@ -145,7 +145,7 @@ fn an_image_that_could_not_be_read_stays(cx: &mut TestAppContext) {
     home.pastes_image(1);
     home.saved();
     std::fs::write(&kept()[0], DAMAGED).unwrap();
-    let mut home = home.reopens(None);
+    let mut home = home.opens_again(None);
     home.says("An image of your message couldn't be read again");
     let unread = kept();
     assert_eq!(unread.len(), 1);
@@ -316,9 +316,13 @@ fn what_is_attached_is_kept(cx: &mut TestAppContext) {
     home.types("look");
     home.saved();
     std::fs::write(&kept()[0], DAMAGED).unwrap();
-    let mut home = home.reopens(None);
+    let mut home = home.opens_again(None);
     assert_eq!(home.message(), "look");
     home.says("An image of your message couldn't be read again");
+    // Attached again, the damaged copy is no longer what is kept.
+    home.pastes_image(3);
+    home.saved();
+    assert_ne!(std::fs::read(&kept()[0]).unwrap(), DAMAGED.as_bytes());
 }
 
 /// What is still being dictated isn't written yet: only the user's own words
