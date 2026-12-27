@@ -933,7 +933,15 @@ fn a_message_waits_for_the_edit_of_a_queued_one(cx: &mut TestAppContext) {
             _ => {
                 view.update(cx, |view, cx| view.stop(cx));
                 std::fs::write(&answer, queue.to_string()).unwrap();
-                // The stop asks for the queue too, by then empty.
+                // The stop asks for the queue too, by then empty. Answered once
+                // the agent read that, so done with the first answer.
+                let asked =
+                    |read: Vec<String>| read.iter().filter(|it| *it == "clear_queue").count();
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while asked(backend.read()) < 2 {
+                    assert!(std::time::Instant::now() < deadline, "the stop never asked");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 std::fs::write(&answer, "{}").unwrap();
                 backend.settle(&view, cx, |read| read.contains(&"abort".into()));
             }
