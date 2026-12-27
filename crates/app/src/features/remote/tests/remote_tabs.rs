@@ -400,6 +400,48 @@ fn a_sleeping_session_is_reattached_only_once_its_tab_is_shown(cx: &mut TestAppC
     assert_reattached(&tab, &mut server, cx);
 }
 
+/// Its server closes sessions asleep for too long, but not one a tab is on:
+/// the tab left asleep says so on each connection, and says when it goes. The
+/// other sleeping sessions of the machine, which nobody opened, are not held.
+#[gpui_kit::test]
+fn a_hidden_tab_left_asleep_holds_its_session_until_it_closes(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("tabs-hold");
+    let (machine, _other, _server, cx) = paired(&scratch, vec![hibernated(SESSION, "agent")], cx);
+    let tab = remote_tab(&scratch, &machine, cx);
+    until(cx, "the snapshot", |cx| {
+        named(&tab, cx).as_deref() == Some("hello")
+    });
+    let connected = |holds: bool, title: &str, cx: &mut VisualTestContext| {
+        let (near, far) = super::agents::pair();
+        let mut list = vec![hibernated(SESSION, title)];
+        list.extend((0..20).map(|n| hibernated(&format!("triage-{n}"), "triage")));
+        let server = Server::serve(far, list);
+        let hello = json!({"type": "hello", "version": 1, "holdsAsleep": holds});
+        cx.update(|_, cx| crate::features::remote::reconnect(&machine, Some(near), &hello, cx));
+        until(cx, "the listing", |cx| {
+            listed(cx).first() == Some(&(SESSION.into(), title.into()))
+        });
+        server
+    };
+    for title in ["back", "back again"] {
+        let mut server = connected(true, title, cx);
+        until(cx, "the hold", |cx| !server.seen("hold", cx).is_empty());
+        assert_eq!(server.seen("hold", cx), [wire::hold(SESSION)]);
+        assert!(server.seen("attach", cx).is_empty(), "the tab attached");
+    }
+    // An older server isn't sent what it doesn't know.
+    let mut older = connected(false, "older", cx);
+    assert!(older.seen("hold", cx).is_empty());
+
+    let mut server = connected(true, "newer", cx);
+    until(cx, "the hold", |cx| !server.seen("hold", cx).is_empty());
+    assert!(server.seen("detach", cx).is_empty());
+    drop(tab);
+    cx.update(|_, _| ());
+    until(cx, "the detach", |cx| !server.seen("detach", cx).is_empty());
+    assert_eq!(server.seen("detach", cx), [wire::detach(SESSION)]);
+}
+
 /// Drop the connection and wait for the tab to show it is reconnecting.
 fn away(tab: &Entity<SessionView>, other: &mut Other, server: &Server, cx: &mut VisualTestContext) {
     other.stop();

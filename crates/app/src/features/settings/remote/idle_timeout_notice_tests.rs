@@ -1,4 +1,4 @@
-use super::{idle_timeout_row, remote};
+use super::{remote, sweep_setting_row};
 use gpui_kit::{Context, IntoElement, Render, TestAppContext, Window};
 
 const DETAIL: &str = "Fixture machine refused the timeout: complete reason";
@@ -10,7 +10,7 @@ struct TimeoutRow(remote::IdleTimeout);
 
 impl Render for TimeoutRow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        idle_timeout_row("fixture", &self.0, cx)
+        sweep_setting_row("fixture", remote::SweepSetting::IdleTimeout, &self.0, cx)
     }
 }
 
