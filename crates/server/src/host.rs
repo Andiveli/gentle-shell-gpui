@@ -662,6 +662,8 @@ struct State {
     idle_timeout: u64,
     /// Seconds asleep before the sweep closes a session; 0 never does.
     close_asleep: u64,
+    /// The log said once that an older app keeps the sleeping ones open.
+    older_app_told: bool,
     idle_floor: u64,
     idle_worker: Option<(mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
     stopping: bool,
@@ -1283,21 +1285,25 @@ impl State {
     }
 
     /// Whether a client is on session `id`: attached to it, or with a tab on
-    /// it left asleep (`hold`). A desktop app from before `hold` doesn't say
-    /// which of its tabs it left asleep, so while one is connected any session
-    /// may be one of them.
+    /// it left asleep (`hold`).
     fn followed(&self, id: &str) -> bool {
         self.clients.iter().any(|client| {
-            (client.asked_idle_timeout && !client.asked_close_asleep)
-                || client.held.contains(id)
-                || client.attached.iter().any(|a| a.session == id)
+            client.held.contains(id) || client.attached.iter().any(|a| a.session == id)
         })
     }
 
+    /// Whether a desktop app from before `hold` is connected. It doesn't say
+    /// which of its tabs it left asleep, so any session may be one of them.
+    fn older_app(&self) -> bool {
+        self.clients
+            .iter()
+            .any(|client| client.asked_idle_timeout && !client.asked_close_asleep)
+    }
+
     /// Whether session `id` has been asleep for longer than the machine's
-    /// setting allows and nothing needs it: no client on it, now or within
-    /// the sweep's floor, and nothing under way or waiting.
-    fn may_close_asleep(&mut self, launching: &HashMap<String, String>, id: &str) -> bool {
+    /// setting allows and nothing known needs it: no client on it, and nothing
+    /// under way or waiting.
+    fn due_asleep(&mut self, launching: &HashMap<String, String>, id: &str) -> bool {
         let (after, floor) = (self.close_asleep, self.idle_floor);
         if self.stopping
             || after == 0
@@ -1310,7 +1316,6 @@ impl State {
         self.session(id).is_some_and(|session| {
             !session.awake()
                 && session.hibernate_refusal().is_none()
-                && session.last_followed.elapsed() > Duration::from_secs(floor)
                 && session
                     .asleep_since
                     .is_some_and(|since| now_ms().saturating_sub(since) > limit)
@@ -2497,7 +2502,10 @@ impl Server {
             DeviceMessage::Hold { session } => {
                 let mut state = self.state.lock().unwrap();
                 state.session(&session).ok_or(NO_SESSION)?;
-                if let Some(client) = state.client(number) {
+                // Attached, it is on it already.
+                if let Some(client) = state.client(number)
+                    && !client.attached.iter().any(|a| a.session == session)
+                {
                     client.held.insert(session);
                 }
                 Ok(None)
@@ -3819,10 +3827,11 @@ impl Server {
     fn sweep_asleep(&self) {
         let asleep: Vec<_> = {
             let mut state = self.state.lock().unwrap();
+            let older_app = state.older_app();
             let followed: Vec<_> = state
                 .sessions
                 .iter()
-                .map(|s| state.followed(&s.id))
+                .map(|s| older_app || state.followed(&s.id))
                 .collect();
             for (session, followed) in state.sessions.iter_mut().zip(followed) {
                 if followed {
@@ -3845,7 +3854,7 @@ impl Server {
             };
             let launching = self.assignment_writes.lock().unwrap();
             let mut state = self.state.lock().unwrap();
-            if !state.may_close_asleep(&launching, &id) {
+            if !state.due_asleep(&launching, &id) {
                 continue;
             }
             // Its close would delete them, and nobody asked for it.
@@ -3853,6 +3862,22 @@ impl Server {
                 continue;
             }
             drop(launching);
+            if state.older_app() {
+                if !std::mem::replace(&mut state.older_app_told, true) {
+                    eprintln!(
+                        "sessions asleep for too long stay open while an older desktop app is \
+                         connected: it can't say which ones its tabs are on; update it"
+                    );
+                }
+                return;
+            }
+            // A client was on it a moment ago, or the server just started: its
+            // tabs may be coming back.
+            let floor = Duration::from_secs(state.idle_floor);
+            let session = state.session(&id);
+            if session.is_none_or(|session| session.last_followed.elapsed() <= floor) {
+                continue;
+            }
             eprintln!("session {id}: closed, asleep for too long");
             self.unlist_locked(state, &id);
         }

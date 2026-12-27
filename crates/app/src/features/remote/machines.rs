@@ -945,19 +945,23 @@ impl Machine {
             return;
         };
         for follower in &mut self.followers {
-            if follower.attachment == Attachment::Sent {
-                continue;
-            }
             let Some(session) = follower.session.upgrade().filter(|s| s.following()) else {
                 continue;
             };
-            if follower.attachment == Attachment::Deferred
-                || listed_asleep(&self.sessions, &self.closed, session.session())
-            {
+            let id = session.session();
+            let deferred = match follower.attachment {
+                Attachment::AwaitingList => listed_asleep(&self.sessions, &self.closed, id),
+                Attachment::Deferred => true,
+                _ => continue,
+            };
+            if deferred {
                 follower.attachment = Attachment::Deferred;
                 // Not attached, its server can't see the tab: told, it
-                // doesn't close the session for sleeping too long.
-                if self.holds_asleep {
+                // doesn't close the session for sleeping too long. One it no
+                // longer lists is gone.
+                let listed = self.sessions.iter().any(|listed| listed.id == id)
+                    || self.closed.iter().any(|(closed, _)| closed == id);
+                if self.holds_asleep && listed {
                     session.hold(connection.clone());
                 }
             } else {

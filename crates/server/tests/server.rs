@@ -13733,7 +13733,6 @@ fn close_asleep_counts_from_the_sleep_across_a_restart_and_a_hold_ends_with_its_
     let session = open_for_sweep(&client, &project);
     waiting_for_its_file(&scratch);
     hibernated(&client, &session);
-    let slept = std::time::Instant::now();
     let since = |scratch: &Scratch| {
         let saved: Value = serde_json::from_str(&saved_sessions(scratch)).unwrap();
         saved[0]["asleepSince"].as_u64().expect("when it slept")
@@ -13746,9 +13745,8 @@ fn close_asleep_counts_from_the_sleep_across_a_restart_and_a_hold_ends_with_its_
     assert_eq!(listed_ids(&client), [session.as_str()]);
     assert_eq!(since(&scratch), first);
     until_listed(&client, &[]);
-    let after = slept.elapsed();
-    assert!(after > Duration::from_secs(7), "closed early: {after:?}");
-    assert!(after < Duration::from_secs(14), "counted anew: {after:?}");
+    let after = now_ms() - first;
+    assert!(after > 8_000, "closed early: {after} ms");
 
     // A hold lasts as long as the connection that said it.
     let app = scratch.client();
@@ -13759,6 +13757,68 @@ fn close_asleep_counts_from_the_sleep_across_a_restart_and_a_hold_ends_with_its_
     sweeps();
     assert_eq!(listed_ids(&client), [held.as_str()]);
     drop(app);
+    until_listed(&client, &[]);
+}
+
+/// Two days asleep by what the list says, though its conversation was written
+/// and the server started just now: counted from either, a day would not have
+/// passed.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
+fn close_asleep_does_not_count_anew_from_the_start_or_the_conversation() {
+    let scratch = Scratch::new("can");
+    let two_days_ago = now_ms() - 2 * DAY * 1000;
+    save_sessions(
+        &scratch,
+        &[saved_asleep(&scratch, "past", 0, Some(two_days_ago))],
+    );
+    let client = scratch.client();
+    assert_close_asleep(&client, Some(DAY), DAY);
+    until_listed(&client, &[]);
+}
+
+/// The two settings are apart: sessions are never put to sleep on their own,
+/// and the ones asleep still close, also after a restart.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
+fn close_asleep_works_with_the_idle_timeout_off() {
+    let scratch = Scratch::new("caz");
+    let client = scratch.client();
+    assert_idle_timeout(&client, Some(0), 0);
+    assert_close_asleep(&client, Some(1), 1);
+    let project = scratch.0.join("project");
+    let awake = open_for_sweep(&client, &project);
+    let asleep = open_for_sweep(&client, &project);
+    client.send(&relay::hibernate(&asleep)).unwrap();
+    until_listed(&client, &[&awake]);
+    sweeps();
+    awake_for_sweep(&client, &awake, "idle");
+    stop_server(&scratch, client);
+    let client = scratch.client();
+    let asleep = open_for_sweep(&client, &project);
+    client.send(&relay::hibernate(&asleep)).unwrap();
+    until_listed(&client, &[&awake]);
+}
+
+/// A `hold` from a client attached already adds nothing: one `detach` lets go
+/// of the session.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "debug-only idle floor")]
+fn a_hold_of_an_attached_session_ends_with_its_detach() {
+    let scratch = Scratch::new("cad");
+    let client = scratch.client();
+    let session = open_for_sweep(&client, &scratch.0.join("project"));
+    attach_for_sweep(&client, &session);
+    client.send(&relay::hold(&session)).unwrap();
+    client.send(&relay::detach(&session)).unwrap();
+    assert_eq!(next(&client, "detached")["session"], session.as_str());
+    assert_eq!(
+        refused(&client, &relay::detach(&session))["message"],
+        "this client is not attached to that session"
+    );
+    quiet();
+    hibernated(&client, &session);
+    assert_close_asleep(&client, Some(1), 1);
     until_listed(&client, &[]);
 }
 
@@ -13831,9 +13891,18 @@ fn close_asleep_waits_while_an_older_app_is_connected() {
     let older = scratch.client();
     assert_idle_timeout(&older, None, 1800);
     let client = scratch.client();
+    let told = || {
+        let log = std::fs::read_to_string(scratch.0.join("state/server.log")).unwrap();
+        log.matches("an older desktop app is connected").count()
+    };
+    // Nothing is due yet: nothing is held back.
+    assert_close_asleep(&client, Some(7 * DAY), 7 * DAY);
+    sweeps();
+    assert_eq!(told(), 0);
     assert_close_asleep(&client, Some(DAY), DAY);
     sweeps();
     assert_eq!(listed_ids(&client), ["old"]);
+    assert_eq!(told(), 1);
     drop(older);
     until_listed(&client, &[]);
 }

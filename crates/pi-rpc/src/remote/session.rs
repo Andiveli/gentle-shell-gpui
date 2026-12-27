@@ -141,9 +141,14 @@ impl RemoteSession {
 
     /// Tell the server at the other end of `connection` that this tab is on
     /// its session, which sleeps and is not attached: attaching would wake
-    /// it. Only to a server that takes it ([`wire::supports_hold`]).
+    /// it. Once per connection, and only to a server that takes it
+    /// ([`wire::supports_hold`]).
     pub fn hold(&self, connection: Arc<Connection>) {
         let mut link = self.state.lock().unwrap();
+        let told = link.held.as_ref();
+        if told.is_some_and(|told| Arc::ptr_eq(told, &connection)) {
+            return;
+        }
         if link.following && connection.send(&wire::hold(&self.session)).is_ok() {
             link.held = Some(connection);
         }
