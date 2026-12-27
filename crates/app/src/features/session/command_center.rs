@@ -526,10 +526,10 @@ impl SessionView {
         if !self.started() {
             return Loaded::No;
         }
+        // What the tab says of an exit is no conversation.
+        let mut items = self.transcript.items.iter();
+        let holds = items.any(|item| !matches!(item, Item::Notice { .. }));
         if self.stopped() {
-            // What the tab says of the exit is no conversation.
-            let mut items = self.transcript.items.iter();
-            let holds = items.any(|item| !matches!(item, Item::Notice { .. }));
             if self.remote_shown.is_some() || (holds && !self.follows_a_server()) {
                 return Loaded::Yes;
             }
@@ -538,7 +538,8 @@ impl SessionView {
             return Loaded::Failed(why.unwrap_or_default());
         }
         let due = self.conversation_due() || self.backend.preload == Preload::Reading;
-        if self.holds_message() || !due {
+        // What was read stays to be read while its agent starts again.
+        if self.holds_message() || holds || !due {
             return Loaded::Yes;
         }
         // Asleep when its machine came back: nothing attached it again.

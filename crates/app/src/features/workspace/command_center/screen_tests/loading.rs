@@ -361,6 +361,25 @@ fn a_session_whose_agent_exits_says_why(cx: &mut TestAppContext) {
     assert!(home.shows("command-center-restart"));
 }
 
+/// One that was read already keeps what it said while its agent starts again.
+#[gpui::test]
+fn starting_again_keeps_what_was_read(cx: &mut TestAppContext) {
+    let mut home = Home::with_quiet(cx, 1);
+    home.target("command-center-target-2");
+    home.click(LOAD);
+    home.redraw();
+    let new = home.arrives("Quiet 0");
+    home.says("All tests pass");
+    home.feed(new, [Incoming::Exited(Some(1))]);
+    home.redraw();
+    home.says("All tests pass");
+    home.click("command-center-restart");
+    home.redraw();
+    assert_eq!(home.started.get(), 2);
+    home.says("All tests pass");
+    home.quiet_about("Loading session…");
+}
+
 /// S2: with no workspace there is nowhere for its tab, and it says so.
 #[gpui::test]
 fn without_a_workspace_it_says_why(cx: &mut TestAppContext) {
