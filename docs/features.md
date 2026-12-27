@@ -57,7 +57,7 @@ The app does not reimplement Gentle Shell. Each tab starts `gentle-shell --mode 
 
 The app opens here, unless you open it with a folder or a message. ⌘⇧H (Ctrl+Shift+H elsewhere) brings you back from any tab, and pressed again it returns to the tab you were on. Opening it starts no agent.
 
-**One box.** With nobody chosen, what you write starts a new session; the button under the text says where, and changes it. Choose a session in the map and the box writes to that one. Choose a subagent and your message goes to its session, naming that subagent: a subagent only listens to its session. If an agent refuses a message, it comes back to the box with the reason.
+**One box.** With nobody chosen, what you write starts a new session; the button under the text says where, and changes it. **+ New session**, right under the box, goes back to a new session from anywhere: it asks in which workspace or connected machine, keeps what you had written and creates nothing until you send it. Choose a session in the map and the box writes to that one. Choose a subagent and your message goes to its session, naming that subagent: a subagent only listens to its session. If an agent refuses a message, it comes back to the box with the reason.
 
 What you write in the Command center and don't send is still there after closing and opening the app, for the same session or new session, also a message its agent refused. It is sent only when you send it, and until then no agent starts. A session on another machine waits for that machine to be connected; if its session closed, the text stays and goes to nobody until you choose somebody else.
 
