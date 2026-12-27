@@ -12,6 +12,7 @@ mod map;
 mod motion;
 mod new_session;
 mod one_input;
+mod pages;
 mod question;
 mod refused;
 mod reopened;
