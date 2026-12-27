@@ -304,6 +304,51 @@ fn out_of_reach_it_is_not_offered(cx: &mut TestAppContext) {
     home.says("Loading session…");
 }
 
+/// S2: back after a reconnection, its machine takes the attach and never
+/// answers. Until that one is given up the button says that it loads and sends
+/// no other; then it is offered again, and pressing it asks again.
+#[gpui::test]
+fn left_unanswered_it_is_asked_again(cx: &mut TestAppContext) {
+    let (mut home, served, _end) = Home::beside_a_box(cx);
+    let machine = served.1.fingerprint.clone();
+    home.chooses("far");
+    home.click(LOAD);
+    home.loses(&served);
+    let end = home.answers(&machine, None, &[asleep("far")]);
+    let pass = |home: &mut Home, seconds: u64| {
+        let executor = home.cx.executor();
+        executor.advance_clock(Duration::from_secs(seconds));
+        home.redraw();
+    };
+    for time in ["first", "second", "third"] {
+        home.says("\"Load session\"");
+        home.click(LOAD);
+        let attached = home.asked_all(&end, "attach", 1);
+        assert_eq!(attached.len(), 1, "{time}");
+        assert_eq!(attached[0]["session"], "far");
+        pass(&mut home, 29);
+        home.says("Loading session…");
+        home.click(LOAD);
+        assert!(
+            home.asked_all(&end, "attach", 0).is_empty(),
+            "{time}, twice"
+        );
+        pass(&mut home, 2);
+        assert!(
+            home.asked_all(&end, "attach", 0).is_empty(),
+            "{time}, alone"
+        );
+    }
+    home.says("\"Load session\"");
+    home.click(LOAD);
+    assert_eq!(home.asked_all(&end, "attach", 1).len(), 1);
+    let (said, state) = (said("All tests pass"), json!({"sessionId": "s9"}));
+    end.send(&relay::snapshot("far", said, state, Vec::new()))
+        .unwrap();
+    home.comes_to_say("All tests pass");
+    home.quiet_about("Loading session…");
+}
+
 /// S2: one of this computer whose folder is gone says so, and stays to be
 /// tried again.
 #[gpui::test]

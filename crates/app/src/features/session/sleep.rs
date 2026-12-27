@@ -8,8 +8,6 @@
 //! showing its tab. What the tab may send of itself is
 //! [`gentle_core::hibernation::Sleep`], and what it says while it sleeps.
 
-use std::time::Duration;
-
 use gpui_kit::*;
 use serde_json::json;
 
@@ -167,7 +165,7 @@ impl SessionView {
         // A message the person sent it goes with the snapshot of an attach,
         // shown or not.
         if self.reconnecting && (on_screen || self.backend.pending_prompt.is_some()) {
-            self.attach_deferred(cx);
+            self.attach_deferred(false, cx);
             return;
         }
         if !on_screen {
@@ -182,10 +180,11 @@ impl SessionView {
     /// The connection may still be down, or the normal reattach may already
     /// be awaiting its snapshot. Only send an attach, which wakes the
     /// session, if the reconnect deliberately left this follower out;
-    /// whether it did.
-    pub(super) fn attach_deferred(&mut self, cx: &mut Context<Self>) -> bool {
+    /// whether it did. `again` is the user asking once more, after an attach
+    /// that nothing answered.
+    pub(super) fn attach_deferred(&mut self, again: bool, cx: &mut Context<Self>) -> bool {
         let attached = self.served_session().is_some_and(|(machine, session)| {
-            crate::features::remote::attach_deferred(machine, session, cx)
+            crate::features::remote::attach_deferred(machine, session, again, cx)
         });
         if attached && self.asleep {
             self.start_waking(cx);
@@ -193,16 +192,23 @@ impl SessionView {
         attached
     }
 
+    /// Whether [`Self::load`] attaches it again.
+    pub(super) fn attaches_when_asked(&self, cx: &App) -> bool {
+        self.served_session().is_some_and(|(machine, session)| {
+            crate::features::remote::attaches_when_asked(machine, session, cx)
+        })
+    }
+
     /// Keep a silent relay from leaving the wake indicator on indefinitely.
     /// The last listing and the once-per-show gate still apply after expiry.
     fn start_waking(&mut self, cx: &mut Context<Self>) -> u64 {
-        const WAKE_WAIT: Duration = Duration::from_secs(30);
-
         self.wake_attempt += 1;
         let attempt = self.wake_attempt;
         self.wake_asked = true;
         self.waking = Some(attempt);
-        let deadline = cx.background_executor().timer(WAKE_WAIT);
+        let deadline = cx
+            .background_executor()
+            .timer(crate::features::remote::WAKE_WAIT);
         cx.spawn(async move |this, cx| {
             deadline.await;
             let _ = this.update(cx, |this, cx| {
