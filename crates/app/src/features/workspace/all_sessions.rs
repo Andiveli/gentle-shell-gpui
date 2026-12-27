@@ -936,7 +936,7 @@ pub(super) mod tests {
         // How many there are is of all of them, not of the ones found.
         assert!(heard(&mut cx).contains("9 sessions · 2 machines"));
         click("command-center-card-5", &mut cx);
-        assert!(heard(&mut cx).contains("Open it to read it and answer"));
+        assert!(heard(&mut cx).contains("Load it to read it here"));
         assert!(at_home(&workspace, &mut cx));
         assert_eq!(started.get(), 0);
         for server in &servers {

@@ -73,6 +73,8 @@ In the expanded vertical sidebar, right-click a workspace and choose **Project g
 
 What you write in the Command center and don't send is still there after closing and opening the app, for the same session or new session, also a message its agent refused. It is sent only when you send it, and until then no agent starts. A session on another machine waits for that machine to be connected; if its session closed, the text stays and goes to nobody until you choose somebody else.
 
+Choosing a session in the Command center starts nothing. When it isn't open yet, or sleeps, its context offers **Load session**: it opens that session's tab in the background, and you stay in the Command center with what you were writing. Its agent starts, or wakes, as when you open the tab; one that its server already runs is only followed. If it can't load, the context says why and lets you try again. A session on a machine out of reach doesn't offer it.
+
 Closing a workspace's last tab (⌘W, the tab's close button or its menu) asks whether to close the workspace too: **Close workspace** removes it and shows the one you used before it, **Keep it open** keeps it as before, and **Don't ask again** remembers the answer. **Configuration → General → Workspaces** changes it later (Ask, Close workspace or Keep it open). With only one workspace nothing is asked and it stays. Files and conversations stay on disk either way.
 
 <details>
