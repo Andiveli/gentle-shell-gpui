@@ -232,7 +232,10 @@ impl Voice {
             self.queued = None;
             return self.machine.cancel_accepted();
         }
-        self.queued = Some(Action::Cancel);
+        // One on its way isn't followed by another.
+        if self.pending != Some(Action::Cancel) {
+            self.queued = Some(Action::Cancel);
+        }
         true
     }
 

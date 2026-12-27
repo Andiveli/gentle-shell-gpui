@@ -388,6 +388,30 @@ fn leaving_closes_a_microphone_that_does_not_stop(cx: &mut TestAppContext) {
     }
 }
 
+/// Left behind with neither the stop nor the cancel taken, whatever it goes
+/// on hearing asks for the cancel again, once at a time, and isn't written.
+#[gpui::test]
+fn left_behind_it_is_closed_while_it_goes_on_hearing(cx: &mut TestAppContext) {
+    let mut home = Home::new(cx);
+    home.offers_voice(ONE, true);
+    home.target("command-center-target-1");
+    home.records(ONE, 3);
+    home.partial(ONE, 4, "hello");
+    home.at_tab(12);
+    let on = || status(true, true, false);
+    home.refuses_voice(ONE, "voice_stop", "internal", on());
+    home.refuses_voice(ONE, "voice_cancel", "internal", on());
+    assert_eq!(home.asked_voice(ONE), None, "nothing says that it goes on");
+    home.partial(ONE, 5, "hello there");
+    home.partial(ONE, 6, "hello there you");
+    home.takes_voice(ONE, "voice_cancel");
+    assert_eq!(home.asked_voice(ONE), None, "once at a time");
+    home.back_home();
+    assert!(!home.shows("voice-recording-pulse"));
+    assert_eq!(home.message(), "hello");
+    assert!(home.sent(TWO, 0).is_empty());
+}
+
 /// What Esc dropped never comes back, also when the microphone couldn't
 /// close. Esc, the button and leaving ask for it again, and what the user
 /// wrote can be sent meanwhile.

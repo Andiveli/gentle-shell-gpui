@@ -276,8 +276,9 @@ impl CommandCenter {
         }
         // Left behind, it didn't stop, and this came since: it goes on. It is
         // closed without its whole text, and what it heard is the user's.
+        // What it still hears after that says that it wasn't closed either.
         if !self.shows
-            && was == Stage::On
+            && (was == Stage::On || dropped && told.partial.is_some())
             && let Some(agent) = voice.lender.upgrade()
             && agent.read(cx).voice_phase() == VoicePhase::Recording
         {
