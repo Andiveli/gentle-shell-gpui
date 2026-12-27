@@ -406,7 +406,7 @@ impl Render for Workspace {
             view.update(cx, |view, cx| view.hidden(cx));
         }
         crate::features::session::command_center::command_center_shows(
-            at_home && self.overlay.is_none(),
+            at_home && self.overlay.is_none() && maximized.is_none(),
             window,
             cx,
         );

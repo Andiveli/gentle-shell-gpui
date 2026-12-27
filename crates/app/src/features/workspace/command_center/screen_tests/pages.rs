@@ -403,6 +403,22 @@ fn a_page_hides_under_the_menus(cx: &mut TestAppContext) {
     }
 }
 
+/// Zoomed there it hides the screen, so what needs the user is told as from
+/// a tab, until it goes back to its place.
+#[gpui::test]
+fn a_zoomed_page_hides_nothing_that_needs_you(cx: &mut TestAppContext) {
+    let mut home = Home::docked(cx);
+    home.open_page("about:blank#one", true);
+    let page = home.page(1).unwrap();
+    home.ask(ONE, "o", confirm());
+    assert_eq!(home.toasts(), 0, "in sight");
+    home.cx
+        .update(|window, cx| page.update(cx, |page, cx| page.maximize(window, cx)));
+    home.redraw();
+    home.ask(TWO, "t", confirm());
+    assert_eq!(home.toasts(), 1);
+}
+
 /// The pages' button opens and shows them there, without leaving.
 #[gpui::test]
 fn the_pages_button_shows_them_there(cx: &mut TestAppContext) {
