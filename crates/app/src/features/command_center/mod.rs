@@ -41,7 +41,7 @@ use crate::shared::language;
 use map::Map;
 use motion::{Turn, Unfolding};
 
-pub use view::{TARGET_MENU, needs_you_text};
+pub use view::{NEW_MENU, TARGET_MENU, needs_you_text};
 
 /// The number keys, from 1: past them nothing has a number.
 const KEYS: usize = 9;
@@ -569,6 +569,10 @@ impl CommandCenter {
         let mut sites = self.workspaces.iter().chain(&self.machines);
         let chosen = chosen.and_then(|id| sites.find(|site| site.id == *id));
         chosen.or(self.workspaces.get(self.workspace))
+    }
+
+    fn is_machine(&self, site: &Site) -> bool {
+        self.machines.iter().any(|machine| machine.id == site.id)
     }
 
     /// What a session is called, with where it is when another one is called
@@ -1436,7 +1440,14 @@ impl CommandCenter {
     /// What the empty field says: who gets it, and whether it answers.
     fn message_hint(&self, cx: &App) -> String {
         let Some(to) = self.recipient() else {
-            return language::text(cx, "command_center.placeholder");
+            let Some(site) = self.new_in() else {
+                return language::text(cx, "command_center.placeholder");
+            };
+            let says = match self.is_machine(site) {
+                true => "command_center.hint.new_on",
+                false => "command_center.hint.new_in",
+            };
+            return language::text(cx, says).replace("{}", &site.name);
         };
         let says = match (&to.subagent, self.answering()) {
             (Some(_), _) => "command_center.hint.subagent",

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::features::browser::popover_open;
-use crate::features::command_center::TARGET_MENU;
+use crate::features::command_center::{NEW_MENU, TARGET_MENU};
 use crate::shared::button::ActionButton;
 use crate::shared::language;
 
@@ -380,7 +380,9 @@ impl Render for Workspace {
         // device cards stop capturing while covered.
         if !at_home || self.selected_machine.is_some() {
             // Left open, it went with the Command center.
-            popover_open(TARGET_MENU, false, window, cx);
+            for menu in [TARGET_MENU, NEW_MENU] {
+                popover_open(menu, false, window, cx);
+            }
         }
         let covered = self.covered(agents_session.is_some(), window, cx);
         // Toasts draw over the pages as well; they don't end pane mode or

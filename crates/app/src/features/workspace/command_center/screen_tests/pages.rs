@@ -380,12 +380,14 @@ fn a_page_hides_under_the_menus(cx: &mut TestAppContext) {
                 .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
             home.cx
                 .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-        } else {
+        } else if menu == "who gets it" {
             home.click("command-center-target");
+        } else {
+            home.click("command-center-new");
         }
         home.redraw();
     };
-    for menu in ["the link's", "who gets it"] {
+    for menu in ["the link's", "who gets it", "where a new one goes"] {
         open(&mut home, menu);
         assert!(home.seen(1).is_none(), "under {menu} menu");
         home.keys("escape");
