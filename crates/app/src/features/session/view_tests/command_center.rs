@@ -792,6 +792,66 @@ fn a_message_goes_only_to_the_conversation_it_was_for(cx: &mut TestAppContext) {
     }
 }
 
+/// A message waits for its agent and the tab moves to another folder, where a
+/// fresh conversation starts: it comes back. A restart on the same conversation
+/// keeps it waiting, and then it goes.
+#[cfg(unix)]
+#[gpui::test]
+fn a_message_does_not_follow_its_tab_to_another_folder(cx: &mut TestAppContext) {
+    use crate::features::session::InertTestBackend;
+    cx.update(|cx| cx.set_global(InertTestBackend(Default::default())));
+    for moves in [true, false] {
+        let (view, cx) = tab(cx);
+        let (told, _telling) = settled(&view, cx);
+        let message = with_file("read");
+        let id = message.id;
+        view.update_in(cx, |view, window, cx| {
+            view.session_file = Some("saved.jsonl".into());
+            let taken = view.send_message(message, window, cx);
+            assert_eq!(taken, Ok(Taken::OnceUp));
+            match moves {
+                true => view.change_cwd(std::env::temp_dir().join("elsewhere"), window, cx),
+                false => view.restart_backend(window, cx),
+            }
+        });
+        cx.run_until_parked();
+        let waits = view.read_with(cx, |view, _| view.holds_message());
+        let backend = Backend::start(&view, cx);
+        view.update(cx, |view, cx| view.workspace_linked(cx));
+        backend.settle(&view, cx, |read| read.contains(&"get_state".into()));
+        backend.settle(&view, cx, |_| true);
+        let sent = read_commands(&backend).into_iter();
+        let sent = sent.filter(|it| it["type"] == "prompt").count();
+        assert_eq!(sent, usize::from(!moves), "moves: {moves}");
+        assert_eq!(waits, !moves);
+        match moves {
+            true => came_back(&told, id, MOVED),
+            false => assert_eq!(*told.borrow(), [(id, None)]),
+        }
+        backend.stop(&view, cx);
+    }
+}
+
+/// A tab that follows another machine's session goes on with it, whatever its
+/// folder: the message keeps waiting.
+#[gpui::test]
+fn a_message_for_another_machine_waits_through_a_folder_change(cx: &mut TestAppContext) {
+    use crate::features::{remote::SessionRef, session::InertTestBackend};
+    cx.update(|cx| cx.set_global(InertTestBackend(Default::default())));
+    let (view, cx) = tab(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.remote = Some(SessionRef {
+            machine: "box".into(),
+            machine_name: "Box".into(),
+            session: "7".into(),
+            title: "work".into(),
+        });
+        view.send_message("read", window, cx).unwrap();
+        view.change_cwd(std::env::temp_dir().join("elsewhere"), window, cx);
+        assert_eq!(view.waiting_text(), Some("read"));
+    });
+}
+
 /// With a session to resume, the model that takes the images or doesn't is that
 /// one's, not the one of the blank session its agent starts in.
 #[cfg(unix)]
@@ -888,6 +948,89 @@ fn a_message_taken_back_is_not_told_again(cx: &mut TestAppContext) {
     backend.stop(&view, cx);
 }
 
+/// What the agent was sent to say or queue, in order: how each goes (`prompt`,
+/// a prompt that steers, `steer`…) and its first line.
+#[cfg(unix)]
+fn said_to(backend: &Backend) -> Vec<String> {
+    let sent = read_commands(backend).into_iter();
+    sent.filter(|it| matches!(it["type"].as_str(), Some("prompt" | "steer" | "follow_up")))
+        .map(|it| {
+            let how = match it["streamingBehavior"].as_str() {
+                Some(how) => format!("prompt as {how}"),
+                None => it["type"].as_str().unwrap().to_string(),
+            };
+            let text = it["message"].as_str().unwrap_or_default();
+            format!("{how}: {}", text.lines().next().unwrap_or_default())
+        })
+        .collect()
+}
+
+/// A message sent while the turn is being stopped waits for the stop, whichever
+/// comes first, its answers or the end of the turn, and goes once as a new
+/// prompt. The turn goes on after a stop that fails, and gets it. Behind the
+/// queued messages that Esc twice sends, it goes to their turn.
+#[cfg(unix)]
+#[gpui::test]
+fn a_message_waits_for_the_stop_of_the_turn(cx: &mut TestAppContext) {
+    for stop in [
+        "ended first",
+        "answered first",
+        "failed",
+        "sends the queued",
+    ] {
+        let (view, cx) = super::running_tab_with_escape(cx);
+        let backend = Backend::start(&view, cx);
+        let (told, _telling) = settled(&view, cx);
+        // The agent answers `clear_queue` once the test writes the answer here.
+        let answer = backend.dir.join("queue.json");
+        let made = std::process::Command::new("mkfifo").arg(&answer).status();
+        assert!(made.unwrap().success());
+        if stop == "failed" {
+            std::fs::write(backend.dir.join("abort-fails"), "").unwrap();
+        }
+        let end = |cx: &mut VisualTestContext| {
+            let end = json!({"type": "agent_settled", "aborted": true});
+            view.update_in(cx, |view, window, cx| {
+                view.handle_batch([Incoming::Event(end)], window, cx)
+            });
+        };
+        let message = Message::from("read");
+        let id = message.id;
+        view.update_in(cx, |view, window, cx| {
+            match stop {
+                "sends the queued" => view.stop_and_send_queued(cx),
+                _ => view.stop(cx),
+            }
+            view.send_message(message, window, cx).unwrap();
+        });
+        if stop == "ended first" {
+            end(cx);
+        }
+        let waits = view.read_with(cx, |view, _| view.holds_message());
+        let queue = match stop {
+            "sends the queued" => json!({"steering": ["A"]}),
+            _ => json!({}),
+        };
+        std::fs::write(&answer, queue.to_string()).unwrap();
+        backend.settle(&view, cx, |read| read.contains(&"abort".into()));
+        backend.settle(&view, cx, |_| true);
+        if stop != "ended first" {
+            end(cx);
+        }
+        backend.settle(&view, cx, |_| true);
+        let sent = said_to(&backend);
+        match stop {
+            "failed" => assert_eq!(sent, ["prompt as steer: read"]),
+            "sends the queued" => assert_eq!(sent, ["prompt: A", "prompt as steer: read"]),
+            _ => assert_eq!(sent, ["prompt: read"], "{stop}"),
+        }
+        assert!(waits, "{stop}");
+        assert_eq!(*told.borrow(), [(id, None)], "{stop}");
+        assert!(!view.read_with(cx, |view, _| view.holds_message()));
+        backend.stop(&view, cx);
+    }
+}
+
 /// The files of a message are found while an edit of a queued one waits for its
 /// answer: the message waits too, and goes once, behind what the edit queues
 /// again, however the edit ends.
@@ -948,18 +1091,11 @@ fn a_message_waits_for_the_edit_of_a_queued_one(cx: &mut TestAppContext) {
         }
         backend.settle(&view, cx, |read| read.contains(&"prompt".into()));
         backend.settle(&view, cx, |_| true);
-        let sent = super::queue_commands(&backend).into_iter();
-        let sent: Vec<_> = sent
-            .map(|(kind, text)| {
-                let text = text.as_str().unwrap_or_default().lines().next();
-                let text = text.unwrap_or_default();
-                format!("{} {text}", kind.as_str().unwrap())
-            })
-            .filter(|it| !matches!(it.as_str(), "clear_queue " | "abort "))
-            .collect();
+        let sent = said_to(&backend);
         match end {
-            "answered" => assert_eq!(sent, ["steer B", "prompt read"]),
-            _ => assert_eq!(sent, ["prompt read"], "{end}"),
+            "answered" => assert_eq!(sent, ["steer: B", "prompt as steer: read"]),
+            "stopped" => assert_eq!(sent, ["prompt: read"]),
+            _ => assert_eq!(sent, ["prompt as steer: read"], "{end}"),
         }
         assert_eq!(*told.borrow(), [(id, None)], "{end}");
         assert!(!view.read_with(cx, |view, _| view.holds_message()));
