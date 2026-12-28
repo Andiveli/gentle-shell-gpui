@@ -2,6 +2,8 @@
 //! workspace, with the close, the undo and the questions a tab has. It asks
 //! first when something is cut short or its server can't undo it.
 
+use std::cell::Cell;
+
 use gentle_core::command_center::SessionState;
 use gentle_core::remote_machines::THIS_MACHINE;
 use gentle_core::remote_tab_close::RemoteTabClose;
@@ -10,7 +12,7 @@ use pi_rpc::remote::relay::UNDO_CLOSE_SECS;
 use super::all_sessions::{lists, machine_key, session_ref};
 use super::closed::{Closed, Slot};
 use super::*;
-use crate::features::remote;
+use crate::features::remote::{self, CloseOutcome};
 use crate::features::session::command_center::Loaded;
 
 impl Workspace {
@@ -29,6 +31,11 @@ impl Workspace {
             SessionKey::Pane(pane) => self.pane_agent(*pane, cx),
             _ => None,
         };
+        if agent.as_ref().is_some_and(|it| it.read(cx).opening_here()) {
+            self.not_closed("command_center.close.opening", &entry.title, cx);
+            return;
+        }
+        let asked = self.conversation_of(key, cx);
         let agent = agent.as_ref().map(|agent| agent.read(cx));
         let loading = agent.is_some_and(|agent| agent.loaded(cx) == Loaded::Loading);
         let starting = loading || entry.state == SessionState::Starting;
@@ -73,17 +80,20 @@ impl Workspace {
                         remote_close::set_choice(answer, cx);
                     }
                     let leave = answer == RemoteTabClose::Leave;
-                    this.close_session_now(&key, &name, leave, window, cx);
+                    this.close_session_now(&key, &name, asked, leave, window, cx);
                 };
                 let says = says.join(" ");
                 self.ask_remote_close_question(title, machine, says, window, cx, answered);
                 return;
             }
+            if !says.is_empty() {
+                says.push(language::text(cx, "command_center.close.no_undo"));
+            }
         } else if !undo {
             says.push(language::text(cx, "command_center.close.no_undo"));
         }
         if says.is_empty() {
-            self.close_session_now(&key, &title, false, window, cx);
+            self.close_session_now(&key, &title, asked, false, window, cx);
             return;
         }
         says.push(kept);
@@ -101,11 +111,22 @@ impl Workspace {
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
-                        this.close_session_now(&key, &title, false, window, cx)
+                        this.close_session_now(&key, &title, asked, false, window, cx)
                     });
                     true
                 })
         });
+    }
+
+    /// The conversation the tab of the session `key` shows, when it is built.
+    fn conversation_of(&self, key: &SessionKey, cx: &App) -> Option<u64> {
+        match key {
+            SessionKey::Pane(pane) => {
+                let agent = self.pane_agent(*pane, cx)?;
+                Some(agent.read(cx).conversation_shown())
+            }
+            _ => None,
+        }
     }
 
     /// The machine whose server runs the session `key`, and its id there;
@@ -143,14 +164,31 @@ impl Workspace {
     /// Close the session `key`, called `title`: its server first, so its tab
     /// stays when it can't be told, and then its pane, or its tab when it is
     /// alone there. With `leave`, only that: its agent goes on where it runs.
+    /// Nothing closes when its tab doesn't show the conversation `asked` about
+    /// any more, nor while its server hasn't said in which session it is.
     fn close_session_now(
         &mut self,
         key: &SessionKey,
         title: &str,
+        asked: Option<u64>,
         leave: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let now = self.conversation_of(key, cx);
+        if now != asked {
+            if now.is_some() {
+                self.not_closed("command_center.moved", title, cx);
+            }
+            return;
+        }
+        if let SessionKey::Pane(pane) = key
+            && let Some(agent) = self.pane_agent(*pane, cx)
+            && agent.read(cx).opening_here()
+        {
+            self.not_closed("command_center.close.opening", title, cx);
+            return;
+        }
         let undo = self.can_undo(key, cx);
         let at = self.session_at(key, cx);
         let listed = at.as_ref();
@@ -188,10 +226,9 @@ impl Workspace {
                 self.not_closed("command_center.close.away", title, cx);
                 return;
             }
-            if let Some(at) = listed.filter(|_| undo) {
-                self.follow_close(at, title.to_owned(), window, cx);
-            }
         }
+        // Known not to be there, its server wasn't told.
+        let told = listed.filter(|_| !leave);
         // What was written to it stays with it, back or not.
         if let (Some((machine, session)), Some((view, _))) = (at, &self.command_center)
             && !matches!(key, SessionKey::Detached { .. })
@@ -203,6 +240,8 @@ impl Workspace {
             };
             view.update(cx, |view, cx| view.rekey(key, to, cx));
         }
+        let undone = |this: &Self| this.closed.last().map(|closed| closed.undone.clone());
+        let before = undone(self);
         let find = |holds: &dyn Fn(&Tab) -> bool| {
             let mut spaces = self.spaces.iter().enumerate();
             spaces.find_map(|(space, found)| Some((space, found.tabs.iter().position(holds)?)))
@@ -212,8 +251,10 @@ impl Workspace {
                 let Some((space, index)) = find(&|tab| tab.state.contains(pane)) else {
                     return;
                 };
-                if let Some(agent) = self.pane_agent(*pane, cx) {
-                    // Its server was told already.
+                // Its server was told already, or the user leaves it there.
+                if let Some(agent) = self.pane_agent(*pane, cx)
+                    && (leave || told.is_some())
+                {
                     agent.update(cx, |agent, _| agent.leave_running());
                 }
                 if self.spaces[space].tabs[index].state.len() > 1 {
@@ -240,31 +281,51 @@ impl Workspace {
                 }
             }
         }
+        if let Some(at) = told {
+            let undone = undone(self).filter(|now| {
+                let mut before = before.iter();
+                before.all(|before| !Rc::ptr_eq(before, now))
+            });
+            self.follow_close(at, title.to_owned(), undo, undone, window, cx);
+        }
         cx.notify();
     }
 
-    /// Once its server acted on the close of `at`, called `title`: one that
-    /// another device follows only lets go of this one, and still lists it.
+    /// Say what became of the close of `at`, called `title`, unless it closed
+    /// or the user `undone` it. With `undo`, a server that another device
+    /// follows it on only lets go of this one.
     fn follow_close(
         &self,
         at: remote::SessionRef,
         title: String,
+        undo: bool,
+        undone: Option<Rc<Cell<bool>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let acted = remote::acted_on_close(&at.machine, &at.session, cx);
+        let outcome = remote::after_close(&at.machine, &at.session, undo, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let acted = match acted {
-                Some(acted) => acted.recv().await.is_ok(),
-                None => false,
-            };
+            let outcome = outcome.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if !acted {
-                    this.not_closed("command_center.close.unknown", &title, cx);
-                } else if remote::listed_session(&at.machine, &at.session, cx).is_some() {
-                    window.remove_notification::<Closed>(cx);
-                    this.not_closed("command_center.close.followed", &title, cx);
+                if undone.as_ref().is_some_and(|undone| undone.get()) {
+                    return;
                 }
+                let why = match outcome {
+                    CloseOutcome::Closed => return,
+                    CloseOutcome::Unknown => "command_center.close.unknown",
+                    CloseOutcome::StillOpen if undo => "command_center.close.followed",
+                    CloseOutcome::StillOpen => "command_center.close.still_open",
+                };
+                // Its notice is up while nothing closed after it.
+                let last = this.closed.last().map(|closed| &closed.undone);
+                if outcome == CloseOutcome::StillOpen
+                    && last
+                        .zip(undone.as_ref())
+                        .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
+                {
+                    window.remove_notification::<Closed>(cx);
+                }
+                this.not_closed(why, &title, cx);
             });
         })
         .detach();

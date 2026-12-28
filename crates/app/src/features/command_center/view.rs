@@ -950,7 +950,14 @@ impl CommandCenter {
             SessionKey::Saved { tab, .. } => self.shared_tabs.contains(tab),
             _ => false,
         };
-        if shares || self.unreached(key, cx) {
+        // Off the list, its machine can't be told.
+        let removed = self.agent(key).is_some_and(|agent| {
+            let machines = remote::get(cx).map_or(&[][..], |state| state.machines());
+            let mut machines = machines.iter();
+            let at = agent.read(cx).remote_session();
+            at.is_some_and(|at| machines.all(|known| known.saved.fingerprint != at.machine))
+        });
+        if shares || removed || self.unreached(key, cx) {
             return None;
         }
         let (label, key) = ("command_center.close_session", key.clone());

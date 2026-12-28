@@ -1,6 +1,8 @@
 //! Session actions, S1: a session is closed from its panel, that one alone,
 //! and the user stays in the Command center with what was written.
 
+use gentle_core::remote_machines::THIS_MACHINE;
+use gentle_core::remote_tab_close::RemoteTabClose;
 use gentle_core::workspaces::LastTabClose;
 use gpui_kit::component::WindowExt as _;
 use pi_rpc::remote::relay::{self, Activity, SessionInfo};
@@ -8,9 +10,10 @@ use pi_rpc::remote::{Connection, plain};
 
 use super::super::super::all_sessions::tests::{Served, listed, serve};
 use super::super::super::last_tab::Choice;
-use super::super::super::{SplitAxis, TabState};
+use super::super::super::{SplitAxis, TabState, remote_close};
 use super::super::tests::change_saved;
 use super::*;
+use crate::features::remote;
 use crate::features::workspaces::{SavedPane, SavedTab};
 use crate::shared::pane::{PaneKind, PaneTree};
 
@@ -236,7 +239,7 @@ fn one_not_loaded_closes_with_its_tab(cx: &mut TestAppContext) {
     let _served = serve(here.to_vec(), Vec::new(), &mut home.cx);
     let mut hello = plain::hello();
     hello["closeUndo"] = json!(true);
-    let end = home.answers_as(gentle_core::remote_machines::THIS_MACHINE, hello, &here);
+    let end = home.answers_as(THIS_MACHINE, hello, &here);
     act(&home.workspace, &mut home.cx, |ws, _, cx| {
         change_saved(ws, 100, |pane| pane.served = Some("q".into()));
         cx.notify();
@@ -467,7 +470,7 @@ fn a_server_that_does_not_close_it_is_told(cx: &mut TestAppContext) {
 
     home.closes();
     home.drops(&served.1.fingerprint);
-    home.comes_to_say("before it said whether “far” closed");
+    home.comes_to_say("It isn't known whether “far” closed");
 }
 
 /// S1f: a machine lost while the question was there closes nothing: neither
@@ -485,4 +488,291 @@ fn a_machine_lost_meanwhile_closes_nothing(cx: &mut TestAppContext) {
     home.answered(|home| home.keys("enter"));
     assert_eq!(home.tabs(), 4);
     home.says("“far” didn't close");
+}
+
+impl Home {
+    /// The clock goes on, and what was due comes.
+    fn passes(&mut self, seconds: u64) {
+        let executor = self.cx.executor();
+        executor.advance_clock(Duration::from_secs(seconds));
+        self.redraw();
+    }
+
+    /// What the line under the field says.
+    fn note(&mut self) -> Vec<String> {
+        self.redraw();
+        self.labels("command-center-sent")
+    }
+
+    /// `end` lists `sessions`, and answers `asked` with or without what it
+    /// was asked for: both are read here.
+    fn acts(&mut self, end: &Connection, sessions: &[SessionInfo], asked: Option<&Value>) {
+        end.send(&relay::sessions(sessions)).unwrap();
+        if let Some(asked) = asked {
+            let (session, id) = (asked["session"].as_str(), asked["id"].as_str());
+            let told = json!({"type": "response", "command": "get_session_details",
+                "success": true});
+            let told = relay::response(session.unwrap(), id.unwrap(), told);
+            end.send(&told).unwrap();
+        }
+        // What is asked next is read after them.
+        self.asked_all(end, "none", 0);
+    }
+
+    /// The tab of the session `far`, which `streams` or not, behind the
+    /// Command center.
+    fn loads_far(&mut self, end: &Connection, streams: bool) {
+        self.chooses("far");
+        self.click("command-center-load");
+        assert_eq!(self.asked_all(end, "attach", 1).len(), 1);
+        self.tells_far(end, streams);
+        self.until("loaded", |home| !home.shows("command-center-load"));
+    }
+
+    fn tells_far(&mut self, end: &Connection, streams: bool) {
+        let state = json!({"sessionId": "s9", "isStreaming": streams});
+        end.send(&relay::snapshot("far", json!([]), state, Vec::new()))
+            .unwrap();
+        self.asked_all(end, "none", 0);
+    }
+}
+
+/// S1a: a machine taken off the list can't be told to close its session.
+#[gpui::test]
+fn a_machine_off_the_list_does_not_offer_it(cx: &mut TestAppContext) {
+    let far = [there("far", Activity::Idle)];
+    let (mut home, served, end) = Home::with_closing_box(cx, true, &far);
+    home.loads_far(&end, false);
+    assert!(home.shows(CLOSE));
+    home.cx
+        .update(|_, cx| remote::remove_machine(&served.1.fingerprint, cx));
+    home.redraw();
+    assert!(home.shows("command-center-open"), "its tab is still there");
+    assert!(!home.shows(CLOSE));
+}
+
+/// S1f: a server that is connected and never answers doesn't leave it unsaid.
+#[gpui::test]
+fn a_server_that_never_answers_is_told(cx: &mut TestAppContext) {
+    let far = [there("far", Activity::Idle)];
+    let (mut home, _served, end) = Home::with_closing_box(cx, true, &far);
+    home.chooses("far");
+    home.closes();
+    assert_eq!(home.asked_all(&end, "close", 1).len(), 1);
+    assert!(home.note().is_empty());
+    home.passes(11);
+    home.says("It isn't known whether “far” closed");
+}
+
+/// S1f: that one didn't close takes away its own notice, not the one of
+/// another session closed after it.
+#[gpui::test]
+fn the_notice_of_another_session_stays(cx: &mut TestAppContext) {
+    let both = [there("far", Activity::Idle), there("other", Activity::Idle)];
+    let (mut home, _served, end) = Home::with_closing_box(cx, true, &both);
+    home.chooses("far");
+    home.closes();
+    let asked = home.asked_all(&end, "request", 1);
+    home.chooses("other");
+    home.closes();
+    assert_eq!(home.asked_all(&end, "request", 1)[0]["session"], "other");
+    home.acts(&end, &both[..1], Some(&asked[0]));
+    home.says("“far” didn't close");
+    home.passes(1);
+    assert_eq!(home.toasts(), 1);
+}
+
+/// S1c, S1f: nothing is said of a close that was undone, its answer and the
+/// list with the session back coming at once.
+#[gpui::test]
+fn an_undone_close_says_nothing(cx: &mut TestAppContext) {
+    let far = [there("far", Activity::Idle)];
+    let (mut home, _served, end) = Home::with_closing_box(cx, true, &far);
+    home.chooses("far");
+    home.closes();
+    let asked = home.asked_all(&end, "request", 1);
+    home.undoes();
+    home.back_home();
+    home.acts(&end, &far, Some(&asked[0]));
+    assert!(home.note().is_empty(), "{:?}", home.note());
+    home.passes(11);
+    assert!(home.note().is_empty(), "{:?}", home.note());
+}
+
+/// S1f: closed, brought back and closed again, each close has its answer.
+#[gpui::test]
+fn each_close_has_its_own_answer(cx: &mut TestAppContext) {
+    let far = [there("far", Activity::Idle)];
+    let (mut home, _served, end) = Home::with_closing_box(cx, true, &far);
+    home.chooses("far");
+    home.closes();
+    let first = home.asked_all(&end, "request", 1);
+    home.undoes();
+    home.back_home();
+    // The attach brought it back there.
+    home.acts(&end, &far, None);
+    home.tells_far(&end, false);
+    home.closes();
+    if home.asking() {
+        home.answered(|home| home.keys("enter"));
+    }
+    let second = home.asked_all(&end, "request", 1);
+    assert!(home.note().is_empty(), "{:?}", home.note());
+    home.acts(&end, &[], Some(&first[0]));
+    home.acts(&end, &[], Some(&second[0]));
+    home.passes(11);
+    assert!(home.note().is_empty(), "{:?}", home.note());
+}
+
+/// S1f: a server that lists its sessions and doesn't know what else it is
+/// asked, as those from 0.1.32 to 0.1.38: its list says whether it closed.
+#[gpui::test]
+fn the_list_of_an_older_server_decides(cx: &mut TestAppContext) {
+    let far = [there("far", Activity::Idle)];
+    for open in [true, false] {
+        let (mut home, _served, end) = Home::with_closing_box(cx, true, &far);
+        home.chooses("far");
+        home.closes();
+        home.acts(&end, &far[..open.into()], None);
+        assert!(home.note().is_empty());
+        home.passes(11);
+        match open {
+            true => home.says("“far” didn't close: another device"),
+            false => assert!(home.note().is_empty(), "{:?}", home.note()),
+        }
+    }
+}
+
+/// S1f: without undo its server lists it until its agent stopped, and says
+/// nothing of a close of its own.
+#[gpui::test]
+fn a_close_without_undo_is_followed(cx: &mut TestAppContext) {
+    let far = [there("far", Activity::Idle)];
+    for (ends, says) in [
+        ("closed", None),
+        ("open", Some("“far” didn't close. It is still here")),
+        ("dropped", Some("It isn't known whether “far” closed")),
+    ] {
+        let (mut home, served, end) = Home::with_closing_box(cx, false, &far);
+        home.chooses("far");
+        home.closes();
+        home.answered(|home| home.keys("enter"));
+        assert_eq!(home.asked_all(&end, "close", 1).len(), 1);
+        match ends {
+            "dropped" => home.drops(&served.1.fingerprint),
+            _ => {
+                let id = json!({"session": "far", "id": "none"});
+                home.acts(&end, &far, Some(&id));
+                assert!(home.note().is_empty(), "it is stopping");
+            }
+        }
+        if ends == "closed" {
+            home.acts(&end, &[], None);
+        }
+        home.passes(11);
+        match says {
+            Some(says) => home.says(says),
+            None => assert!(home.note().is_empty(), "{:?}", home.note()),
+        }
+    }
+}
+
+/// S1b, S1f: between asking this computer's server for its agent and knowing
+/// its session, closing would leave it running there with no tab.
+#[gpui::test]
+fn one_its_server_is_opening_waits(cx: &mut TestAppContext) {
+    let mut home = Home::with_quiet(cx, 1);
+    let _served = serve(Vec::new(), Vec::new(), &mut home.cx);
+    let mut hello = plain::hello();
+    hello["closeUndo"] = json!(true);
+    let end = home.answers_as(THIS_MACHINE, hello, &[]);
+    home.chooses("Quiet 0");
+    home.click("command-center-load");
+    home.redraw();
+    let agent = home.workspace.read_with(&home.cx, |ws, _| {
+        let mut agents = ws.panes.values().filter_map(|pane| pane.session.clone());
+        agents.find(|agent| !home.agents.contains(agent)).unwrap()
+    });
+    let launch = relay::Launch::default();
+    let _answer = home.cx.update(|_, cx| {
+        agent.update(cx, |agent, cx| {
+            agent.open_here(None, false, "/srv/app", &launch, None, cx)
+        })
+    });
+    assert_eq!(home.asked_all(&end, "open", 1).len(), 1);
+    let tabs = home.tabs();
+    home.closes();
+    assert!(!home.asking());
+    assert_eq!((home.tabs(), home.toasts()), (tabs, 0));
+    home.says("“Quiet 0” didn't close: it is still starting");
+}
+
+/// S1b: the question is about one conversation: its tab goes to another one
+/// meanwhile, and that one doesn't close.
+#[gpui::test]
+fn a_conversation_that_changed_does_not_close(cx: &mut TestAppContext) {
+    let mut home = Home::pair(cx);
+    home.feed(ONE, [event(json!({"type": "agent_start"}))]);
+    home.chooses("One");
+    home.closes();
+    home.attached_to(ONE, "another", json!([]));
+    home.answered(|home| home.keys("enter"));
+    assert_eq!((home.tabs(), home.toasts()), (3, 0));
+    home.says("Its tab shows another conversation now");
+}
+
+/// S1c, S1d: with "End it there" remembered, one at work asks, and says that
+/// it can't be undone.
+#[gpui::test]
+fn a_remembered_end_says_it_cannot_be_undone(cx: &mut TestAppContext) {
+    let far = [there("far", Activity::Working)];
+    let (mut home, _served, end) = Home::with_closing_box(cx, false, &far);
+    home.cx
+        .update(|_, cx| cx.set_global(remote_close::Choice(RemoteTabClose::End)));
+    home.loads_far(&end, true);
+    home.closes();
+    home.says("It is working");
+    home.says("can't be undone");
+}
+
+/// S1c: closed, and its server says so: nothing else is said, and the notice
+/// still brings it back.
+#[gpui::test]
+fn a_good_close_keeps_its_undo(cx: &mut TestAppContext) {
+    let far = [there("far", Activity::Idle)];
+    let (mut home, _served, end) = Home::with_closing_box(cx, true, &far);
+    home.chooses("far");
+    home.closes();
+    let asked = home.asked_all(&end, "request", 1);
+    let hidden = SessionInfo {
+        closed: true,
+        ..there("far", Activity::Idle)
+    };
+    home.acts(&end, &[hidden], Some(&asked[0]));
+    home.passes(1);
+    assert!(home.note().is_empty(), "{:?}", home.note());
+    assert_eq!(home.toasts(), 1);
+    home.undoes();
+    assert_eq!(home.asked_all(&end, "attach", 1)[0]["session"], "far");
+    assert_eq!(home.tabs(), 4);
+}
+
+/// S1e: the last tab of the workspace shown, with another one open.
+#[gpui::test]
+fn the_last_tab_of_the_workspace_shown_asks_nothing(cx: &mut TestAppContext) {
+    let mut home = Home::pair(cx);
+    home.cx
+        .update(|_, cx| cx.set_global(Choice(LastTabClose::Ask)));
+    for name in ["One", "Two"] {
+        home.chooses(name);
+        home.types("kept ");
+        home.closes();
+        assert!(!home.asking());
+        assert!(at_home(&home.workspace, &mut home.cx));
+    }
+    assert_eq!(home.message(), "kept kept ");
+    home.workspace.read_with(&home.cx, |ws, _| {
+        let tabs: Vec<_> = ws.spaces.iter().map(|space| space.tabs.len()).collect();
+        assert_eq!((tabs, ws.current), (vec![0, 1], 0));
+    });
 }
