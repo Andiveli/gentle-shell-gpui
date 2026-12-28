@@ -657,12 +657,11 @@ fn a_close_without_undo_is_followed(cx: &mut TestAppContext) {
         home.chooses("far");
         home.closes();
         home.answered(|home| home.keys("enter"));
-        assert_eq!(home.asked_all(&end, "close", 1).len(), 1);
+        let asked = home.asked_all(&end, "request", 1);
         match ends {
             "dropped" => home.drops(&served.1.fingerprint),
             _ => {
-                let id = json!({"session": "far", "id": "none"});
-                home.acts(&end, &far, Some(&id));
+                home.acts(&end, &far, Some(&asked[0]));
                 assert!(home.note().is_empty(), "it is stopping");
             }
         }
