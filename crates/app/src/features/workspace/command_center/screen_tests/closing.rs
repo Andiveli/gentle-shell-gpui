@@ -505,8 +505,15 @@ impl Home {
     }
 
     /// `end` lists `sessions`, and answers `asked` with or without what it
-    /// was asked for: both are read here.
+    /// was asked for. The same list again tells that both were read here.
     fn acts(&mut self, end: &Connection, sessions: &[SessionInfo], asked: Option<&Value>) {
+        let lists = |home: &mut Self| {
+            home.cx.update(|_, cx| {
+                let machines = crate::features::remote::get(cx).unwrap().machines();
+                machines.iter().map(|it| it.sessions_listed()).sum::<u64>()
+            })
+        };
+        let before = lists(self);
         end.send(&relay::sessions(sessions)).unwrap();
         if let Some(asked) = asked {
             let (session, id) = (asked["session"].as_str(), asked["id"].as_str());
@@ -515,8 +522,8 @@ impl Home {
             let told = relay::response(session.unwrap(), id.unwrap(), told);
             end.send(&told).unwrap();
         }
-        // What is asked next is read after them.
-        self.asked_all(end, "none", 0);
+        end.send(&relay::sessions(sessions)).unwrap();
+        self.until("read", |home| lists(home) >= before + 2);
     }
 
     /// The tab of the session `far`, which `streams` or not, behind the

@@ -953,7 +953,7 @@ impl CommandCenter {
     }
 
     /// Closes the session `key`: not one out of reach, nor one that can't
-    /// close alone.
+    /// close alone, nor while one of its subagents is the chosen one.
     fn close_button(&self, key: &SessionKey, cx: &mut Context<Self>) -> Option<ActionButton> {
         let shares = match key {
             SessionKey::Saved { tab, .. } => self.shared_tabs.contains(tab),
@@ -966,7 +966,8 @@ impl CommandCenter {
             let at = agent.read(cx).remote_session();
             at.is_some_and(|at| machines.all(|known| known.saved.fingerprint != at.machine))
         });
-        if shares || removed || self.unreached(key, cx) {
+        let subagent = self.recipient().is_some_and(|to| to.subagent.is_some());
+        if subagent || shares || removed || self.unreached(key, cx) {
             return None;
         }
         let (label, key) = ("command_center.close_session", key.clone());
