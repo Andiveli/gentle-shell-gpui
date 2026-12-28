@@ -76,6 +76,16 @@ impl Home {
         assert!(self.covers_pages());
     }
 
+    /// The chosen session, `n`, was asked to use no profile: what its picker
+    /// asks to open comes after anything sent before.
+    #[track_caller]
+    fn applies_none(&mut self, n: usize, played: &mut Played, shell: &Shell) {
+        self.opens_picker(n, played, shell);
+        assert!(applies(played).is_empty());
+        self.keys("escape");
+        self.picked();
+    }
+
     /// Whether the web pages step aside for what is open.
     fn covers_pages(&mut self) -> bool {
         self.cx.update(|_, cx| popovers_open(cx))
@@ -110,7 +120,7 @@ fn a_profile_chosen_is_of_that_session_only(cx: &mut TestAppContext) {
     let mut home = Home::new(cx);
     let (one, two) = (Shell::applying(applied), Shell::applying(applied));
     let mut played = home.runs(ONE, &one);
-    let other = home.runs(TWO, &two);
+    let mut other = home.runs(TWO, &two);
     home.target(HERE);
     assert_eq!(home.profile(), "daily");
     home.says("Profile: daily, inherited");
@@ -139,7 +149,7 @@ fn a_profile_chosen_is_of_that_session_only(cx: &mut TestAppContext) {
 
     home.target(OTHER);
     assert_eq!(home.profile(), "daily");
-    assert!(applies(&other).is_empty());
+    home.applies_none(TWO, &mut other, &two);
     home.at_tab(11);
     assert!(home.shows("profile-chip"));
     assert!(!home.shows(PICKER), "its own stays closed");
@@ -230,7 +240,7 @@ fn esc_and_a_click_outside_change_nothing(cx: &mut TestAppContext) {
     home.keys("escape");
     home.picked();
     assert!(home.focused().contains(PROFILE), "{}", home.focused());
-    assert!(applies(&played).is_empty());
+    home.applies_none(ONE, &mut played, &shell);
 }
 
 /// S2c: with another session chosen, the chosen one left, or the Command
@@ -276,7 +286,8 @@ fn it_closes_with_its_session(cx: &mut TestAppContext) {
         home.picked();
         assert!(home.shows(PROFILE), "behind: {behind}");
     }
-    assert!(applies(&played).is_empty());
+    home.cx.update(|window, _| window.activate_window());
+    home.applies_none(ONE, &mut played, &shell);
 }
 
 /// S2a, S2d: a refusal says why in the picker, which stays, and the profile is
