@@ -71,7 +71,7 @@ pub use machines::{
     serves, session_cwd, session_folder, start_here, start_there, terminal_folder, this_machine,
 };
 pub(crate) use machines::{WAKE_WAIT, attach_deferred, attaches_when_asked};
-pub(crate) use machines::{ask_session, listed_session, this_computer};
+pub(crate) use machines::{acted_on_close, ask_session, listed_session, this_computer};
 #[cfg(test)]
 pub(crate) use machines::{reconnect, serve_machine};
 #[cfg(all(test, unix))]

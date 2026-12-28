@@ -35,6 +35,25 @@ pub(super) struct Closed {
 }
 
 impl Closed {
+    /// A session no tab had, only its server's list: it comes back in a tab of
+    /// its own.
+    pub(super) fn listed(
+        space: usize,
+        tab: usize,
+        index: usize,
+        slot: Slot,
+        title: SharedString,
+    ) -> Self {
+        Self {
+            space,
+            tab,
+            index,
+            pinned: false,
+            layout: PaneTree::Leaf(slot),
+            title,
+        }
+    }
+
     /// A tab closed without ever being built: all its panes come back from
     /// what was saved.
     pub(super) fn unbuilt(
@@ -158,6 +177,11 @@ impl Workspace {
             layout,
             title,
         };
+        self.keep_closed(closed);
+    }
+
+    /// The last one closed is the first to come back; the oldest goes.
+    pub(super) fn keep_closed(&mut self, closed: Closed) {
         if self.closed.len() == KEEP {
             self.closed.remove(0);
         }

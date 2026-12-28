@@ -943,6 +943,30 @@ impl CommandCenter {
             }))
     }
 
+    /// Closes the session `key`: not one out of reach, nor one that can't
+    /// close alone.
+    fn close_button(&self, key: &SessionKey, cx: &mut Context<Self>) -> Option<ActionButton> {
+        let shares = match key {
+            SessionKey::Saved { tab, .. } => self.shared_tabs.contains(tab),
+            _ => false,
+        };
+        if shares || self.unreached(key, cx) {
+            return None;
+        }
+        let (label, key) = ("command_center.close_session", key.clone());
+        let close = button("command-center-close-session", language::text(cx, label))
+            .icon(Icon::new(IconName::X))
+            .ghost()
+            // As with the one that loads it: the message keeps the keyboard.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.may_act() {
+                    cx.emit(CommandCenterEvent::Close(key.clone()));
+                }
+            }));
+        Some(close)
+    }
+
     /// What needs the user, or what the chosen session is at.
     fn render_panel(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
         let body = match &self.chosen {
@@ -1251,12 +1275,14 @@ impl CommandCenter {
             let say = say.map(|say| status("command-center-unopened", language::text(cx, say)));
             let load = (!away).then(|| self.load_button(key.clone(), loading, cx));
             let actions = self.part(Part::Actions, h_flex(), cx);
+            let close = self.close_button(&key, cx);
             return panel.children(say).child(
                 actions
                     .flex_wrap()
                     .gap_2()
                     .children(load)
-                    .child(self.open_button("command-center-open", key, cx)),
+                    .child(self.open_button("command-center-open", key, cx))
+                    .children(close),
             );
         }
         let told = reading.as_ref();
@@ -1278,6 +1304,7 @@ impl CommandCenter {
         // Its question can be answered, and the rest of it is still to load.
         let load = (unknown && !away)
             .then(|| self.load_button(key.clone(), loaded == Loaded::Loading, cx));
+        let close = self.close_button(&key, cx);
         let actions = self.part(Part::Actions, h_flex(), cx);
         let actions = self
             .settles(actions, cx)
@@ -1306,7 +1333,8 @@ impl CommandCenter {
                             }
                         })),
                 )
-            });
+            })
+            .children(close);
         let state = agent.map(|agent| {
             let said = agent.read(cx).last_said().map(str::to_string);
             let said = said.map(|said| self.render_said(&to, &said, &agent, cx));

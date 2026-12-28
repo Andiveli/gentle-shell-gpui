@@ -3189,6 +3189,22 @@ pub fn close(
     Ok(())
 }
 
+/// Once the server of `session` acted on the `close` it was just sent, the
+/// receiver gets an answer and [`listed_session`] says whether it is still
+/// open there: a `close` has no answer of its own, and what is asked after it
+/// is answered in its order. It closes with none when the connection drops.
+pub(crate) fn acted_on_close(
+    fingerprint: &str,
+    session: &str,
+    cx: &mut App,
+) -> Option<async_channel::Receiver<Value>> {
+    let connection = machine(fingerprint, cx)?.connection.as_ref()?;
+    connection.send(&json!({"type": "list"})).ok()?;
+    let command = json!({"type": "get_session_details"});
+    let asked = pi_rpc::remote::relay::request(session, "closed", command);
+    ask_session(fingerprint, session, "closed", &asked, cx)
+}
+
 /// Whether the machine whose key is `fingerprint` runs
 /// `gentle-shell-server` (this machine's, or one reached over SSH or the
 /// tailnet), whose closed sessions can be brought back.
