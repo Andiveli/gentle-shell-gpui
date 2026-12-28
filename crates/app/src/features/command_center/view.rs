@@ -1366,10 +1366,12 @@ impl CommandCenter {
         let id = agent.entity_id();
         let session = agent.read(cx);
         let words = session.profile_words(cx)?;
+        let shows = self.picks_profile == Some(id);
         let trigger = button(PROFILE_MENU, words.name)
             .icon(Icon::new(IconName::Route))
             .aria_description(words.tip.clone())
-            .tooltip(words.tip)
+            // Open, it would be over the picker.
+            .when(!shows, |button| button.tooltip(words.tip))
             .max_w_full()
             .min_w_0()
             .overflow_hidden()
@@ -1382,7 +1384,6 @@ impl CommandCenter {
         let close = move |_: bool, window: &mut Window, cx: &mut App| {
             let _ = closes.update(cx, |this, cx| this.pick_profile(None, window, cx));
         };
-        let shows = self.picks_profile == Some(id);
         let place = StyleRefinement::default().max_w_full().min_w_0();
         let session =
             session.profile_popover(agent.downgrade(), trigger, shows, open, Rc::new(close), cx);
