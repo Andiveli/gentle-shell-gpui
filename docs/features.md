@@ -79,6 +79,8 @@ Choose a session to read what it last said, its whole to-do and its subagents. C
 
 Choosing a session in the Command center starts nothing. When it isn't open yet, or sleeps, its context offers **Load session**: it opens that session's tab in the background, and you stay in the Command center with what you were writing. Its agent starts, or wakes, as when you open the tab; one that its server already runs is only followed. If it can't load, the context says why and lets you try again; for a session that slept when its machine came back, it offers **Load session** again after 30 seconds with no answer. A session on a machine out of reach doesn't offer it.
 
+Next to **Open session**, a button says the [profile](#profiles--model-and-effort-per-agent) the chosen session uses. It opens the same list as the button of the session's composer, with the profiles of the machine where it runs, and uses the one you choose in that session only. You stay in the Command center with what you were writing, unless you open the library of profiles. It shows once the session is loaded, when its composer has that button too.
+
 A session you send a message to from the Command center says **working** on its card, in its context and in the totals from then until its turn ends, fails or is stopped, also while its agent wakes or compacts the conversation first. If its agent refuses the message, it goes back to what it was.
 
 When an agent writes to another one, a light goes between them and a note says who wrote and what. Nothing moves unless something happened, and with reduced motion the same is told without movement.
