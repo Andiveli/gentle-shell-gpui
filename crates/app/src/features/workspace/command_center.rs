@@ -404,6 +404,11 @@ impl Workspace {
         let Some(pane) = self.new_pane(kind, target.clone(), None, None, window, cx) else {
             return;
         };
+        if let Some(why) = self.panes[&pane].refused(cx) {
+            self.drop_pane(pane, cx);
+            self.not_picked(why, cx);
+            return;
+        }
         let space = match kind {
             // A file goes in the shown workspace.
             PaneKind::File if !self.spaces.is_empty() => self.current,
@@ -498,7 +503,9 @@ impl Workspace {
                     Ok(pane) => view.update(cx, |view, cx| {
                         view.opened_behind(SessionKey::Pane(pane), cx)
                     }),
-                    Err(why) => this.not_picked(why, cx),
+                    Err(why) => {
+                        view.update(cx, |view, cx| view.started_without_tab(&machine, &why, cx))
+                    }
                 }
                 cx.notify();
             });

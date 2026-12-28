@@ -2056,9 +2056,12 @@ impl CommandCenter {
         self.had_keyboard = None;
     }
 
-    /// Who gets what is written: a session, or a new one in that place.
-    pub fn writes_to(&self) -> (Option<SessionKey>, Option<String>) {
-        (self.target().map(|talk| talk.key), self.new_in.clone())
+    /// Who gets what is written, to tell whether the user chose another: a
+    /// conversation or one of its subagents, or a new session in a place.
+    pub fn writes_to(&self) -> impl PartialEq + use<> {
+        let to = self.recipient();
+        let to = to.map(|to| (to.talk, to.subagent.map(|subagent| subagent.id)));
+        (to, self.new_in.clone())
     }
 
     /// What was picked opened behind this screen, in the tab of `key`.
@@ -2090,6 +2093,15 @@ impl CommandCenter {
         let says = language::text(cx, says)
             .replacen("{machine}", self.name_there(machine), 1)
             .replacen("{why}", &why.unwrap_or_default(), 1);
+        self.refused(says, cx);
+    }
+
+    /// `machine` started a session that was picked, whose tab couldn't open
+    /// here, and `why`.
+    pub fn started_without_tab(&mut self, machine: &str, why: &str, cx: &mut Context<Self>) {
+        let says = language::text(cx, "command_center.not_opened.started")
+            .replacen("{machine}", self.name_there(machine), 1)
+            .replacen("{why}", why, 1);
         self.refused(says, cx);
     }
 

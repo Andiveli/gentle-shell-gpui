@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use gpui_kit::AppContext as _;
+use gpui_kit::{AppContext as _, Focusable as _};
 use pi_rpc::remote::relay::{self, Activity};
 
 use super::super::super::all_sessions::tests::listed;
@@ -14,7 +14,9 @@ use super::super::super::{
 use super::new_session::NEW;
 use super::*;
 use crate::features::explorer::ExplorerEvent;
+use crate::features::files::FileView;
 use crate::features::remote::SessionRef;
+use crate::features::terminal::TerminalView;
 
 const ANOTHER: &str = "menu-gentle::OpenWorkspaces";
 const IMAGE: &str = "composer-image-0";
@@ -249,6 +251,90 @@ fn a_terminal_or_a_file_opens_behind(cx: &mut TestAppContext) {
     assert_eq!(shown, PaneKind::File);
 }
 
+/// S3: a file that can't be read, and a terminal whose shell doesn't start,
+/// add no tab and no workspace: the Command center says why. The explorer
+/// opened another way still shows it in a tab.
+#[gpui::test]
+fn a_file_or_a_terminal_that_fails_is_said(cx: &mut TestAppContext) {
+    let mut home = Home::new(cx);
+    home.cx.update(|_, cx| {
+        cx.set_global(PaneFactories {
+            terminal: Some(Rc::new(|cwd, window, cx| {
+                let shell = || ("/nowhere/a-shell".to_owned(), Vec::new());
+                let view = cx.new(|cx| TerminalView::with_shell(cwd, shell, window, cx));
+                PaneItem {
+                    kind: PaneKind::Terminal,
+                    focus: view.focus_handle(cx),
+                    view: view.into(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                }
+            })),
+            file: Some(Rc::new(|path, window, cx| {
+                let view = cx.new(|cx| FileView::open(path, window, cx));
+                PaneItem {
+                    kind: PaneKind::File,
+                    focus: view.focus_handle(cx),
+                    view: view.into(),
+                    title: Rc::new(|_| "File".into()),
+                    unsaved: None,
+                }
+            })),
+            ..Default::default()
+        })
+    });
+    home.target("command-center-target-0");
+    home.types("fix");
+    let folder = home.folder("lab");
+    let binary = folder.join("a.bin");
+    std::fs::write(&binary, [0, 1, 2]).unwrap();
+    let (spaces, panes) = (home.spaces(), home.panes());
+    let gone = folder.join("gone.txt");
+    for (pick, why) in [
+        (
+            ExplorerEvent::OpenFile(gone.clone()),
+            "Can't read this file: No such file",
+        ),
+        (
+            ExplorerEvent::OpenFile(binary),
+            "Binary file: This file isn't text.",
+        ),
+        (
+            ExplorerEvent::OpenTerminal(folder.clone()),
+            "Could not start the shell:",
+        ),
+    ] {
+        home.runs_there(PaletteAction::OpenExplorer);
+        home.picks(pick);
+        home.says(why);
+        home.quiet_about("It is open in a tab");
+        home.writes_on("fix", "One");
+        assert_eq!((home.spaces(), home.panes()), (spaces.clone(), panes));
+    }
+
+    // One that can be read opens.
+    let notes = folder.join("notes.txt");
+    std::fs::write(&notes, "notes").unwrap();
+    home.runs_there(PaletteAction::OpenExplorer);
+    home.picks(ExplorerEvent::OpenFile(notes));
+    home.says("It is open in a tab");
+    assert_eq!(home.tabs(), 4);
+
+    for pick in [
+        ExplorerEvent::OpenFile(gone),
+        ExplorerEvent::OpenTerminal(folder),
+    ] {
+        let tabs = home.tabs();
+        home.back_home();
+        act(&home.workspace, &mut home.cx, |ws, window, cx| {
+            ws.open_explorer(window, cx)
+        });
+        home.picks(pick);
+        assert_eq!(home.tabs(), tabs + 1);
+        assert!(!at_home(&home.workspace, &mut home.cx));
+    }
+}
+
 /// S1, S2: a machine is where the new session goes: its folder is asked for
 /// as the message is sent.
 #[gpui::test]
@@ -320,7 +406,50 @@ fn a_choice_made_meanwhile_stays(cx: &mut TestAppContext) {
     assert!(home.shows("command-center-sent-open"));
 }
 
+/// So does a subagent chosen meanwhile, of the session that was talked to.
+#[gpui::test]
+fn a_subagent_chosen_meanwhile_stays(cx: &mut TestAppContext) {
+    let (mut home, served, end) = Home::with_box(cx);
+    let tabs = home.tabs();
+    home.subagents(ONE, &[("a", "Look around", "running")]);
+    home.target("command-center-target-0");
+    home.asks_there(&served.1.fingerprint);
+    let open = home.asked_all(&end, "open", 1);
+    home.click("command-center-agent-0-0");
+    home.redraw();
+    let to = home.talks_to();
+    assert!(to.contains('↳'), "{to}");
+    home.starts_new(&end, &open[0]);
+    home.until("it has its tab", |home| home.tabs() == tabs + 1);
+    assert_eq!(home.talks_to(), to);
+    home.says("It is open in a tab");
+}
+
+/// S3: a session that started there with no place for its tab here is told as
+/// such: another one would be a second one.
+#[gpui::test]
+fn a_session_that_started_there_without_a_tab_is_said(cx: &mut TestAppContext) {
+    let (mut home, served, end) = Home::with_box(cx);
+    home.types("fix");
+    home.asks_there(&served.1.fingerprint);
+    let open = home.asked_all(&end, "open", 1);
+    act(&home.workspace, &mut home.cx, |ws, _, cx| {
+        ws.spaces.clear();
+        ws.current = 0;
+        cx.notify();
+    });
+    home.starts_new(&end, &open[0]);
+    home.comes_to_say(
+        "The session did start on box, but it isn't open here. Open a workspace first",
+    );
+    home.writes_on("fix", "New session");
+}
+
 impl Home {
+    fn panes(&self) -> usize {
+        self.workspace.read_with(&self.cx, |ws, _| ws.panes.len())
+    }
+
     /// Pick a new session on `machine`, in /srv/app.
     fn asks_there(&mut self, machine: &str) {
         self.runs_there(PaletteAction::NewRemoteSession(machine.into()));
