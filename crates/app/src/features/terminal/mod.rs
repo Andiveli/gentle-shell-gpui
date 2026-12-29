@@ -4911,6 +4911,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn live_output_does_not_extend_the_copy_selection(cx: &mut gpui::TestAppContext) {
+        let (view, cx, rx) = keyboard_pane(cx);
+        let output = |cx: &mut VisualTestContext, bytes: &[u8]| {
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    Processor::default().advance(&mut *view.term.lock(), bytes);
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+        };
+        output(cx, b"pick\r");
+        cx.simulate_keystrokes("alt-v v l l l");
+        let height = view.read_with(cx, |view, _| view.term.lock().screen_lines());
+        output(cx, "\r\nother".repeat(height + 2).as_bytes());
+        let offset = view.read_with(cx, |view, _| view.term.lock().display_offset());
+        assert!(offset > 0, "the selected row must stay in view");
+        cx.simulate_keystrokes("y");
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("pick"));
+        assert!(typed_bytes(&rx).is_empty());
+    }
+
+    #[gpui::test]
     fn copy_mode_pages_and_jumps_without_typing(cx: &mut gpui::TestAppContext) {
         let (view, cx, rx) = keyboard_pane(cx);
         let (history, lines) = view.read_with(cx, |view, _| {

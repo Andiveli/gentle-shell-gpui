@@ -40,11 +40,16 @@ pub(super) struct CopyMode {
 }
 
 impl CopyMode {
-    /// Clamp after resize or eviction, including when the program hides its cursor.
-    fn visible(self, term: &Crosswords<Listener>) -> Pos {
+    /// Only the retained grid bounds the selection, never the viewport. When
+    /// output scrolls the cursor into history, move the viewport instead.
+    fn reveal_cursor(self, term: &mut Crosswords<Listener>) -> Pos {
         let mut pos = self.cursor.position(term);
         let top = -(term.display_offset() as i32);
-        pos.row.0 = pos.row.0.clamp(top, top + term.screen_lines() as i32 - 1);
+        let bottom = top + term.screen_lines() as i32 - 1;
+        let delta = pos.row.0.clamp(top, bottom) - pos.row.0;
+        if delta != 0 {
+            term.scroll_display(Scroll::Delta(delta));
+        }
         if matches!(term.grid[pos.row].inner[pos.col.0].wide(), Wide::Spacer) {
             pos.col.0 = pos.col.0.saturating_sub(1);
         }
@@ -52,7 +57,7 @@ impl CopyMode {
     }
 
     pub(super) fn refresh(self, term: &mut Crosswords<Listener>) -> Pos {
-        let pos = self.visible(term);
+        let pos = self.reveal_cursor(term);
         term.selection = self.anchor.map(|(anchor, lines)| {
             let anchor = anchor.position(term);
             let (start, end) = if (anchor.row.0, anchor.col.0) <= (pos.row.0, pos.col.0) {
@@ -79,7 +84,7 @@ impl CopyMode {
         if mods.alt || mods.platform || mods.function {
             return;
         }
-        let mut pos = self.visible(term);
+        let mut pos = self.reveal_cursor(term);
         let page = term.screen_lines() as i32;
         let half = (page / 2).max(1);
         let delta = match (ks.key.as_str(), mods.shift, mods.control) {
