@@ -63,3 +63,23 @@ fn escape_from_browse_returns_typing_to_the_untouched_draft(cx: &mut TestAppCont
     cx.simulate_keystrokes("escape k j");
     assert_eq!(draft(cx), "draftjkkj");
 }
+
+#[gpui::test]
+fn browse_jumps_pages_and_returns_to_insert(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx);
+    let state = view.read_with(cx, |view, _| view.list.state());
+    cx.simulate_keystrokes("alt-v g g");
+    assert!(drawn(cx, "browse-mode"));
+    assert!(state.logical_scroll_top().item_ix <= 1);
+    cx.simulate_keystrokes("pagedown");
+    let page = state.logical_scroll_top().item_ix;
+    assert!(page > 1);
+    cx.simulate_keystrokes("pageup");
+    assert!(state.logical_scroll_top().item_ix < page);
+    cx.simulate_keystrokes("shift-g");
+    assert!(state.is_following_tail());
+    cx.simulate_keystrokes("i j");
+    assert!(!drawn(cx, "browse-mode"));
+    let composer = view.read_with(cx, |view, _| view.composer());
+    assert_eq!(composer.read_with(cx, |c, _| c.value().to_string()), "draftj");
+}
