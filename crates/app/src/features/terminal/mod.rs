@@ -4807,6 +4807,78 @@ mod tests {
         typed
     }
 
+    /// Focus the pane with the terminal's real bindings and give it scrollback.
+    /// Each line ends with the cursor back on the first character of `abcd`.
+    fn keyboard_pane(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui_kit::Entity<super::TerminalView>,
+        &mut VisualTestContext,
+        channel::Receiver<rio_vt::event::Msg>,
+    ) {
+        use gpui_kit::Focusable as _;
+
+        let (host, cx, rx) = captured_pane(cx, None, Vec::new());
+        let view = host.read_with(cx, |host, _| host.terminal.clone());
+        cx.update(|window, cx| {
+            super::bind_keys(cx);
+            window.activate_window();
+            view.focus_handle(cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let rows = "abcd\r\n".repeat(200) + "abcd\r";
+                Processor::default().advance(&mut *view.term.lock(), rows.as_bytes());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        (view, cx, rx)
+    }
+
+    #[gpui::test]
+    fn without_copy_mode_the_shell_gets_the_navigation_keys(cx: &mut gpui::TestAppContext) {
+        let (_view, cx, rx) = keyboard_pane(cx);
+        cx.simulate_keystrokes("j k v l y escape");
+        cx.run_until_parked();
+        assert_eq!(typed_bytes(&rx), b"jkvly\x1b");
+    }
+
+    #[gpui::test]
+    fn alt_v_scrolls_locally_until_escape(cx: &mut gpui::TestAppContext) {
+        let (view, cx, rx) = keyboard_pane(cx);
+        let offset = |cx: &VisualTestContext| {
+            view.read_with(cx, |view, _| view.term.lock().display_offset())
+        };
+        assert_eq!(offset(cx), 0);
+        cx.simulate_keystrokes("alt-v k");
+        cx.run_until_parked();
+        assert_eq!(offset(cx), 1, "k scrolls up one row");
+        cx.simulate_keystrokes("j");
+        cx.run_until_parked();
+        assert_eq!(offset(cx), 0, "j scrolls down one row");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(typed_bytes(&rx).is_empty(), "copy mode wrote to the PTY");
+        cx.simulate_keystrokes("k");
+        cx.run_until_parked();
+        assert_eq!(typed_bytes(&rx), b"k", "Escape returned input to the shell");
+    }
+
+    #[gpui::test]
+    fn visual_motion_yanks_only_the_selected_cells_locally(cx: &mut gpui::TestAppContext) {
+        let (_view, cx, rx) = keyboard_pane(cx);
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+        });
+        cx.simulate_keystrokes("alt-v v l l y");
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("abc"));
+        assert!(typed_bytes(&rx).is_empty(), "visual copy wrote to the PTY");
+    }
+
     /// A row dragged from the Files panel onto a local pane types its path
     /// at the prompt followed by one space, so the next dropped row does not
     /// glue onto it: plain and with a space, on every shell.
