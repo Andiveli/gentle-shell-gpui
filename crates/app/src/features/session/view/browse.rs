@@ -143,7 +143,12 @@ impl SessionView {
         {
             browse.hint_key_down = false;
         }
-        if !m.platform && !m.alt && !m.control && key.key != "escape" && self.reader_key(key, cx) {
+        if !m.platform
+            && !m.alt
+            && !m.control
+            && key.key != "escape"
+            && self.reader_key(key, window, cx)
+        {
             return true;
         }
         if !m.modified() && !m.shift && key.key != "escape" && self.hint_key(key, window, cx) {

@@ -2,11 +2,12 @@
 //! selection copies, never the Markdown source or an agent's hidden payload.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::component::text::{RangeHighlight, RenderedText, TextViewState};
 use gpui_kit::*;
 
-use super::{SessionView, language, ui};
+use super::{SessionView, language, ui, vertical::Direction};
 
 mod document;
 mod motion;
@@ -28,6 +29,8 @@ struct Cursor {
     // UTF-8 boundaries of the first bytes of the two included characters.
     anchor: Option<usize>,
     head: usize,
+    preferred_x: Option<Pixels>,
+    pending_step: Option<Rc<()>>,
 }
 
 impl Cursor {
@@ -51,7 +54,8 @@ impl Cursor {
             }
         }
         self.entity.update(cx, |state, cx| {
-            if state.rendered_text() != self.text || state.set_range_highlights(marks, cx).is_err()
+            if state.rendered_text() != self.text
+                || state.set_range_highlights(marks, cx).is_err()
             {
                 return;
             }
@@ -84,6 +88,8 @@ impl Reader {
         {
             // Repeating a search continues from the match, not the yank end.
             cursor.anchor = None;
+            cursor.pending_step = None;
+            cursor.preferred_x = None;
             cursor.head = hit.start;
             cursor.paint(false, cx);
         } else {
@@ -95,6 +101,7 @@ impl Reader {
         &mut self,
         key: &Keystroke,
         view: &mut SessionView,
+        window: &mut Window,
         cx: &mut Context<SessionView>,
     ) -> bool {
         let k = key.key.as_str();
@@ -127,22 +134,25 @@ impl Reader {
         }) {
             self.invalidate(0, cx);
         }
-        if self.visual() {
+        if let Some(cursor) = self.cursor.as_mut().filter(|c| c.anchor.is_some()) {
+            cursor.pending_step = None;
             match (key.modifiers.shift, k) {
+                (false, "j" | "down" | "k" | "up") => {
+                    let direction = if matches!(k, "j" | "down") {
+                        Direction::Down
+                    } else {
+                        Direction::Up
+                    };
+                    cursor.vertical(direction, &view.list.state(), window, cx);
+                }
                 (false, "v") => self.finish_selection(cx),
                 (false, "y") => {
-                    if let Some(cursor) = &self.cursor
-                        && let Some(range) = cursor.selection()
-                    {
+                    if let Some(range) = cursor.selection() {
                         view.copy_text(cursor.text.as_str()[range].to_owned(), cx);
                     }
                     self.finish_selection(cx);
                 }
-                _ => {
-                    if let Some(cursor) = &mut self.cursor {
-                        cursor.motion(key, cx);
-                    }
-                }
+                _ => cursor.motion(key, cx),
             }
             return true;
         }
@@ -188,7 +198,12 @@ impl SessionView {
         false
     }
 
-    pub(super) fn reader_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+    pub(super) fn reader_key(
+        &mut self,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(browse) = &mut self.browse else {
             return false;
         };
@@ -196,7 +211,7 @@ impl SessionView {
             return false;
         }
         let mut reader = std::mem::take(&mut browse.reader);
-        let handled = reader.key(key, self, cx);
+        let handled = reader.key(key, self, window, cx);
         if let Some(browse) = &mut self.browse {
             browse.reader = reader;
             if handled {

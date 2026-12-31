@@ -1,9 +1,12 @@
-//! Horizontal and word motions in the rendered paragraph. Indices are always
+//! Motions in the rendered paragraph. Indices are always
 //! UTF-8 boundaries; the head never lands on the final block separator.
 
-use gpui_kit::{App, Keystroke};
+use std::rc::Rc;
 
-use super::Cursor;
+use gpui_kit::{App, Context, Keystroke, ListState, Pixels, Window, px};
+
+use super::super::vertical::{self, Direction, Motion};
+use super::{Cursor, SessionView};
 
 fn class(c: char) -> u8 {
     if c.is_whitespace() {
@@ -44,6 +47,65 @@ fn word(text: &str, at: usize, key: &str) -> usize {
 }
 
 impl Cursor {
+    /// Return a scroll request only when the target needs another paint.
+    /// Normal vertical movement owns the exact two-line context delta: a
+    /// TextView reveal or the regular browse scroll path would override it.
+    fn move_line(&mut self, dir: Direction, list: &ListState, cx: &mut App) -> Option<Pixels> {
+        let state = self.entity.read(cx);
+        if state.is_parsing() || state.rendered_text() != self.text {
+            return None;
+        }
+        match vertical::step(state, list, self.head, self.preferred_x, dir) {
+            Motion::Moved { offset, x, delta } => {
+                self.head = offset;
+                self.preferred_x = Some(x);
+                if delta != px(0.) {
+                    list.scroll_by(delta);
+                }
+                self.paint(false, cx);
+                None
+            }
+            Motion::Boundary => None,
+            Motion::NeedsPaint { delta } => Some(delta),
+        }
+    }
+
+    pub(super) fn vertical(
+        &mut self,
+        dir: Direction,
+        list: &ListState,
+        window: &mut Window,
+        cx: &mut Context<SessionView>,
+    ) {
+        let Some(delta) = self.move_line(dir, list, cx) else {
+            return;
+        };
+        if delta != px(0.) {
+            list.scroll_by(delta);
+        }
+        // Retry exactly once. Replacing the selection or another keystroke
+        // drops its ticket, even if the new selection starts on the same byte.
+        let ticket = Rc::new(());
+        self.pending_step = Some(ticket.clone());
+        cx.on_next_frame(window, move |view, window, cx| {
+            if !view.browse_focused(window) || !view.extension.dialogs.is_empty() {
+                return;
+            }
+            let list = view.list.state();
+            if let Some(cursor) = view.browse.as_mut().and_then(|b| b.reader.cursor.as_mut())
+                && cursor.anchor.is_some()
+                && cursor
+                    .pending_step
+                    .as_ref()
+                    .is_some_and(|t| Rc::ptr_eq(t, &ticket))
+            {
+                cursor.pending_step = None;
+                let _ = cursor.move_line(dir, &list, cx);
+                cx.notify();
+            }
+        });
+    }
+
     pub(super) fn motion(&mut self, key: &Keystroke, cx: &mut App) {
         let text = self.text.as_str().trim_end_matches('\n');
         let at = self.head;
@@ -64,6 +126,7 @@ impl Cursor {
         };
         if let Some(head) = next.filter(|&head| head != at) {
             self.head = head;
+            self.preferred_x = None;
             self.paint(true, cx);
         }
     }

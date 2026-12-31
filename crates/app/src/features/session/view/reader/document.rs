@@ -90,8 +90,10 @@ impl SessionView {
                         )
                         && caret.top() >= viewport.top()
                         && caret.bottom() <= viewport.bottom()
-                        && let Some(c) = text.source().get(hit.offset()..).and_then(|s| s.chars().next())
-                        && let Some(range) = text.range_for_source(hit.offset()..hit.offset() + c.len_utf8())
+                        && let Some(rest) = text.source().get(hit.offset()..)
+                        && let Some(c) = rest.chars().next()
+                        && let Some(range) =
+                            text.range_for_source(hit.offset()..hit.offset() + c.len_utf8())
                         && let Some(first) = text.as_str()[range.start..]
                             .split('\n')
                             .next()
@@ -105,6 +107,8 @@ impl SessionView {
                             hit: None,
                             anchor: None,
                             head: range.start + first,
+                            preferred_x: None,
+                            pending_step: None,
                         });
                     }
                     y += px(6.);
@@ -163,18 +167,21 @@ impl Reader {
                     continue;
                 }
                 let text = state.rendered_text();
-                let mut matches = needle.find_iter(text.as_str()).filter(|m| {
-                    step != 0
-                        || previous.is_none_or(|(_, p, at)| {
-                            if back {
-                                (part, m.start()) < (p, at)
-                            } else {
-                                (part, m.start()) > (p, at)
-                            }
-                        })
-                });
-                let hit = if back { matches.last() } else { matches.next() };
-                let Some(range) = hit.map(|m| m.range()) else {
+                let found = {
+                    let mut matches = needle.find_iter(text.as_str()).filter(|m| {
+                        step != 0
+                            || previous.is_none_or(|(_, p, at)| {
+                                if back {
+                                    (part, m.start()) < (p, at)
+                                } else {
+                                    (part, m.start()) > (p, at)
+                                }
+                            })
+                    });
+                    let hit = if back { matches.last() } else { matches.next() };
+                    hit.map(|m| m.range())
+                };
+                let Some(range) = found else {
                     continue;
                 };
                 let cursor = Cursor {
@@ -183,6 +190,8 @@ impl Reader {
                     entity,
                     text,
                     head: range.start,
+                    preferred_x: None,
+                    pending_step: None,
                     hit: Some(range),
                     anchor: None,
                 };
