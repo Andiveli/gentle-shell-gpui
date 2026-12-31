@@ -841,6 +841,35 @@ fn five_answers() -> impl Fn(&Value) -> Vec<Value> {
     }
 }
 
+#[gpui::test]
+fn browse_gg_loads_one_older_page_and_rewinds_without_k(cx: &mut TestAppContext) {
+    let (view, cx) = remote_tab(cx);
+    let mut played = Played::attach(&view, cx);
+    let pages = five_answers();
+    let answer = |message: &Value| {
+        let mut replies = pages(message);
+        if message["type"] == "attach" {
+            replies[0]["messages"][0]["content"][0]["text"] = json!("Latest reply.\n\n".repeat(100));
+        }
+        replies
+    };
+    played.play(&view, cx, &answer, |cx| probed(&view, cx));
+    view.update_in(cx, |v, window, cx| v.focus_composer(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-v home");
+    assert!(view.read_with(cx, |v, _| v.browse.is_some()));
+    cx.simulate_keystrokes("g g g g");
+    assert!(view.read_with(cx, |v, _| v.history_status().is_some()), "gg must request history");
+    played.play(&view, cx, &answer, |cx| {
+        view.read_with(cx, |v, _| v.history_status().is_none())
+    });
+    let requests = played.sent.iter().filter(|m| m["command"]["type"] == "get_history_page");
+    assert_eq!(requests.count(), 1);
+    let top = view.read_with(cx, |v, _| v.list.state().logical_scroll_top());
+    assert_eq!(top.item_ix, 1, "jump to the newly loaded older reply");
+    assert_eq!(top.offset_in_item, gpui_kit::px(0.));
+}
+
 /// Scrolled up until the newest page is let go, the session still said what it
 /// last said, and not what the older pages on screen have.
 #[gpui::test]

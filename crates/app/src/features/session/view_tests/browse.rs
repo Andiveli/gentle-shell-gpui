@@ -165,3 +165,90 @@ fn browse_frame_does_not_move_the_transcript(cx: &mut TestAppContext) {
         assert_eq!(after.offset_in_item, top.offset_in_item);
     }
 }
+
+/// A reading column with a task header and an unsent draft taking up part
+/// of the pane. Use the existing in-memory image fixture, never a file.
+pub(super) fn draft_pane(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+    let (view, cx) = rooted_tab(cx);
+    cx.simulate_resize(gpui_kit::size(px(1080.), px(760.)));
+    cx.update(|_, cx| {
+        super::super::todo_style::set_test_style(gentle_core::todo_view::TodoStyle::Line, cx);
+    });
+    let reply = format!(
+        "[Guide](https://example.com/guide)\n\n```rust\nlet x = 1;\n```\n\n{}",
+        "More explanation.\n\n".repeat(100)
+    );
+    view.update_in(cx, |view, window, cx| {
+        view.enable_test_composer(cx);
+        view.transcript.load_messages(&[json!({
+            "role": "assistant", "content": [{"type": "text", "text": reply}]
+        })]);
+        view.sync_view(cx);
+        view.apply_todo(
+            vec![gentle_core::tools::TodoTask {
+                title: "Check the guide".into(),
+                status: "in_progress".into(),
+                note: None,
+            }],
+            cx,
+        );
+        view.focus_composer(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Check the example.\nCompare with this screenshot:");
+    let image = Attachment::from_bytes("example.png", PNG.to_vec()).unwrap();
+    view.update_in(cx, |view, window, cx| {
+        view.attach(vec![Ok(Loaded::Image(image))], window, cx);
+    });
+    assert!(drawn(cx, "composer-image-0"));
+    let draft = composer_text(&view, cx);
+    assert!(draft.contains('\n') && draft.contains("[Image #1]"));
+    (view, cx)
+}
+
+#[gpui::test]
+fn browse_frame_encloses_the_task_header_transcript_and_draft(cx: &mut TestAppContext) {
+    let (view, cx) = draft_pane(cx);
+    let draft = composer_text(&view, cx);
+    let images = image_keys(&view, cx);
+    let pane = bounds(cx, super::super::view::DROP_TARGET);
+    let viewport = view.read_with(cx, |view, _| view.list.state().viewport_bounds());
+    let header = bounds(cx, "todo-line");
+    let composer = bounds(cx, "composer-box");
+    assert!(header.top() < viewport.top() && composer.bottom() > viewport.bottom());
+
+    cx.simulate_keystrokes("alt-v");
+    let frame = bounds(cx, "browse-chat-frame");
+    assert_eq!(frame, pane, "the frame follows the outer chat pane");
+    for region in [header, viewport, composer, bounds(cx, "composer-image-0")] {
+        assert!(frame.top() <= region.top() && frame.bottom() >= region.bottom());
+        assert!(frame.left() <= region.left() && frame.right() >= region.right());
+    }
+    assert_eq!(bounds(cx, "composer-box"), composer);
+    assert_eq!(bounds(cx, "todo-line"), header);
+    cx.simulate_keystrokes("escape");
+    assert!(!drawn(cx, "browse-chat-frame"));
+    assert_eq!(composer_text(&view, cx), draft);
+    assert_eq!(image_keys(&view, cx), images);
+}
+
+#[gpui::test]
+fn alt_v_from_the_focused_session_preserves_the_draft(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx);
+    let state = view.read_with(cx, |view, _| view.list.state());
+    let draft = composer_text(&view, cx);
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| assert!(view.read(cx).focus_handle.is_focused(window)));
+    let before = state.logical_scroll_top();
+    cx.simulate_keystrokes("alt-v k");
+    assert!(drawn(cx, "browse-chat-frame"));
+    let after = state.logical_scroll_top();
+    assert!((after.item_ix, after.offset_in_item) < (before.item_ix, before.offset_in_item));
+    assert_eq!(composer_text(&view, cx), draft);
+    cx.simulate_keystrokes("escape");
+    assert!(!drawn(cx, "browse-mode"));
+    assert_eq!(composer_text(&view, cx), draft);
+}
