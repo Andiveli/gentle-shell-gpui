@@ -133,3 +133,48 @@ fn link_hint_opens_only_the_chosen_destination(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("a");
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/guide"));
 }
+
+#[gpui::test]
+fn hints_reach_the_visible_link_in_a_tall_segmented_answer(cx: &mut TestAppContext) {
+    let text = format!(
+        "[Guide](https://example.com/guide)\n\n```rust\nlet x = 1;\n```\n\n{}",
+        "More explanation.\n\n".repeat(100)
+    );
+    let reply = json!({"role": "assistant", "content": [{"type": "text", "text": text}]});
+    let (view, cx) = reader(cx, &[reply]);
+    cx.update(|_, cx| {
+        crate::features::browser::external::set_test_agent_pages(
+            gentle_core::web_browsers::AgentPages::Browser,
+            cx,
+        );
+    });
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    let answer = cx.debug_bounds("answer-0-0").expect("answer is drawn");
+    let viewport = view.read_with(cx, |view, _| view.list.state().viewport_bounds());
+    assert!(answer.top() >= viewport.top() && answer.top() < viewport.bottom());
+    assert!(answer.bottom() > viewport.bottom());
+    cx.simulate_keystrokes("f");
+    assert_eq!(cx.opened_url(), None);
+    cx.simulate_keystrokes("a");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/guide"));
+}
+
+#[gpui::test]
+fn hints_place_the_letter_over_the_link_in_a_short_answer(cx: &mut TestAppContext) {
+    let reply = json!({"role": "assistant", "content": [{
+        "type": "text", "text": "[Guide](https://example.com/guide)"
+    }]});
+    let (_view, cx) = reader(cx, &[reply]);
+    assert!(!drawn(cx, "browse-hint-a"));
+    let answer = cx.debug_bounds("answer-0-0").expect("answer is drawn");
+    cx.simulate_keystrokes("f");
+    cx.run_until_parked();
+    let badge = cx.debug_bounds("browse-hint-a").expect("link has a badge");
+    // The only link starts at the left edge of this single-line answer.
+    assert!(badge.bottom() > answer.top() && badge.top() < answer.bottom());
+    assert!(badge.right() > answer.left() && badge.left() < answer.left() + px(48.));
+    cx.simulate_keystrokes("escape");
+    assert!(!drawn(cx, "browse-hint-a"));
+    assert_eq!(cx.opened_url(), None);
+}
