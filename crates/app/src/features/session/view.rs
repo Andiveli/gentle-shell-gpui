@@ -54,6 +54,8 @@ mod todo_board;
 mod todo_island;
 pub(super) mod todo_styles;
 mod transcript_list;
+#[cfg(test)]
+mod vertical;
 mod voice;
 pub(crate) use voice::voice_confirm_card;
 
