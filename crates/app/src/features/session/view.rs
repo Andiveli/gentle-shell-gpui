@@ -1538,7 +1538,20 @@ impl SessionView {
                 let mut after_thought = false;
                 for (block_ix, block) in blocks.iter().enumerate() {
                     match block {
-                        Block::Text(_) if *streaming => {}
+                        Block::Text(text) if *streaming => {
+                            // Readers can rewind the live reply. Keep incomplete
+                            // Markdown inert until the final message arrives.
+                            if self.browse.is_some() && !text.trim().is_empty() {
+                                column = column.child(
+                                    div()
+                                        .debug_selector(|| "browse-live-reply".into())
+                                        .text_size(rems(14. / 16.))
+                                        .text_color(ui::fg())
+                                        .whitespace_normal()
+                                        .child(text.clone()),
+                                );
+                            }
+                        }
                         Block::Text(text) => {
                             if let Some((state, ..)) = self.markdown.get(&(ix, block_ix)) {
                                 column = column.child(
@@ -1968,8 +1981,9 @@ impl SessionView {
         h_flex()
             .h(rems(20. / 16.))
             .mt(rems(-4. / 16.))
-            .invisible()
-            .group_hover("assistant", |s| s.visible())
+            .when(self.browse.is_none(), |row| {
+                row.invisible().group_hover("assistant", |s| s.visible())
+            })
             .map(|row| {
                 self.hint_layout
                     .buttons
@@ -2030,8 +2044,9 @@ impl SessionView {
             .justify_end()
             .h(rems(20. / 16.))
             .mt(px(2.))
-            .invisible()
-            .group_hover("user", |s| s.visible())
+            .when(self.browse.is_none(), |row| {
+                row.invisible().group_hover("user", |s| s.visible())
+            })
             .map(|row| {
                 self.hint_layout
                     .buttons

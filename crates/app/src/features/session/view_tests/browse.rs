@@ -49,7 +49,14 @@ fn alt_v_browses_the_transcript_while_the_reply_streams(cx: &mut TestAppContext)
     cx.simulate_keystrokes("j");
     assert!(position() > earlier, "j must scroll toward newer messages");
 
-    cx.simulate_keystrokes("shift-g pageup");
+    // Let the virtual list lay out the live text at the tail before paging.
+    // No message_end: a finished reply must not satisfy this regression.
+    cx.simulate_keystrokes("shift-g");
+    cx.run_until_parked();
+    assert!(state.is_following_tail());
+    let live = cx.debug_bounds("browse-live-reply").expect("live reply");
+    assert!(live.size.height > state.viewport_bounds().size.height * 2.);
+    cx.simulate_keystrokes("pageup");
     cx.run_until_parked();
     let middle = position();
     assert_eq!(middle.0, 101, "the streaming reply follows 100 prompts");

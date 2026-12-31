@@ -18,8 +18,16 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         self.browse = None;
+        self.remeasure_live_reply();
         self.focus_composer(window, cx);
         cx.notify();
+    }
+
+    // Only browse mode shows a plain-text preview of the unfinished answer.
+    fn remeasure_live_reply(&mut self) {
+        if let Some(ix) = self.transcript.streaming_item() {
+            self.list.remeasure_items(ix..ix + 1);
+        }
     }
 
     // Search loaded rows, not just the ones the virtual list has measured.
@@ -37,7 +45,7 @@ impl SessionView {
                 }
                 matches!(
                     &self.transcript.items[ix],
-                    Item::Assistant { blocks, streaming: false, .. }
+                    Item::Assistant { blocks, .. }
                         if blocks.iter().any(|block| {
                             matches!(block, Block::Text(text) if !text.trim().is_empty())
                         })
@@ -73,6 +81,7 @@ impl SessionView {
             // Move the input target, not the caret. Even IME and paste must
             // no longer reach the draft while reading.
             self.browse = Some(Browse::default());
+            self.remeasure_live_reply();
             window.focus(&self.focus_handle, cx);
             cx.notify();
             return true;

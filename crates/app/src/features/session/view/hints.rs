@@ -268,12 +268,17 @@ impl SessionView {
                 copyable &= !buttons.clone().any(|b| matches!(b.target, CopyTarget::Folded));
                 for button in buttons {
                     let b = button.bounds;
-                    if b.top() < viewport.top()
+                    // XSmall Copy is 22px in a 20px bar. Its edges can
+                    // overhang the row even when the button is fully visible.
+                    // Check ownership at its center, clipping at the viewport.
+                    if b.size.width <= px(0.)
+                        || b.size.height <= px(0.)
+                        || b.top() < viewport.top()
                         || b.bottom() > viewport.bottom()
                         || b.left() < viewport.left()
                         || b.right() > viewport.right()
-                        || b.top() < row.top()
-                        || b.bottom() > row.bottom()
+                        || b.center().y < row.top()
+                        || b.center().y >= row.bottom()
                     {
                         continue;
                     }
