@@ -11,7 +11,10 @@ use gpui_kit::base::text::{
 };
 use gpui_kit::*;
 
-use super::{Block, Browse, Item, SessionView, code_preview, h_flex, language, links, ui, v_flex};
+use super::{
+    Block, Browse, GroupRow, Item, SessionView, assistant_visible, code_preview, h_flex, language,
+    links, ui, v_flex,
+};
 
 // Single keys are prefix-free. A held f must never choose its own target.
 const KEYS: &str = "abcdeghijklmnopqrstuvwxyz";
@@ -41,6 +44,20 @@ impl Browse {
 #[derive(Clone, Default)]
 struct Links(Arc<Mutex<Vec<(usize, String)>>>);
 
+// Only descend through formatting that paints its children as label text.
+// In particular, image alt text and link metadata are not painted text.
+fn label_offset(nodes: &[Node]) -> Option<usize> {
+    nodes.iter().find_map(|node| match node {
+        Node::Text(text) if !text.value.trim().is_empty() => {
+            text.position.as_ref().map(|position| position.start.offset)
+        }
+        Node::Strong(span) => label_offset(&span.children),
+        Node::Emphasis(span) => label_offset(&span.children),
+        Node::Delete(span) => label_offset(&span.children),
+        _ => None,
+    })
+}
+
 impl MarkdownPlugin for Links {
     fn name(&self) -> &str {
         "answer-hints"
@@ -48,16 +65,14 @@ impl MarkdownPlugin for Links {
 
     fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
         if let Node::Link(link) = node
-            && let Some(Node::Text(label)) = link.children.first()
-            && let Some(position) = &label.position
-            && !label.value.trim().is_empty()
+            && let Some(offset) = label_offset(&link.children)
             && link.url.is_ascii()
             && !link.url.contains('\\')
             && gentle_core::web::http_url(&link.url).as_ref() == Some(&link.url)
             && gentle_core::web::loadable_url(&link.url).is_some()
             && let Ok(mut links) = self.0.lock()
         {
-            links.push((position.start.offset, link.url.clone()));
+            links.push((offset, link.url.clone()));
         }
         None
     }
@@ -79,6 +94,13 @@ impl SessionView {
                 break;
             }
             if row.bottom() <= viewport.top() || row.size.height <= px(0.) {
+                continue;
+            }
+            // Like render_row, only offer the underlying item when it paints.
+            // A folded summary has height and cached Markdown but no message.
+            if matches!(self.list.group(ix), Some(GroupRow::Summary | GroupRow::Hidden))
+                || !assistant_visible(&self.transcript.items[ix], self.list.thinking())
+            {
                 continue;
             }
             let whole = row.top() >= viewport.top() && row.bottom() <= viewport.bottom();
