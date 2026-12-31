@@ -9,6 +9,8 @@ use crate::features::session::Abort;
 pub(in crate::features::session) struct Browse {
     pub(super) pending_g: bool,
     pub(super) hints: Option<Hints>,
+    // Only the older request joined by this gg may override its anchor.
+    pub(in crate::features::session) jump_epoch: Option<u64>,
 }
 
 impl SessionView {
@@ -54,6 +56,25 @@ impl SessionView {
             .unwrap_or(0)
     }
 
+    pub(in crate::features::session) fn cancel_reply_jump(&mut self) {
+        if let Some(browse) = &mut self.browse {
+            browse.jump_epoch = None;
+        }
+    }
+
+    pub(in crate::features::session) fn rewind_prepend(&self, added: usize) {
+        // Row one was the first loaded item before the prepend. Search only
+        // the new prefix, using the same folding rules as a local gg.
+        let before = ListOffset {
+            item_ix: added + 1,
+            offset_in_item: px(0.),
+        };
+        self.list.state().scroll_to(ListOffset {
+            item_ix: self.previous_reply_row(before),
+            offset_in_item: px(0.),
+        });
+    }
+
     pub(in crate::features::session) fn browse_key(
         &mut self,
         key: &Keystroke,
@@ -65,16 +86,30 @@ impl SessionView {
             if !m.alt || m.control || m.platform || m.shift || key.key != "v" {
                 return false;
             }
-            if !self.composer.focus_handle(cx).is_focused(window)
+            // The session itself and the transcript's rendered text may own
+            // the keyboard. A different panel or popup must keep its keys.
+            let reading = self.transcript_focus.is_focused(window)
+                || (self.transcript_focus.contains_focused(window, cx)
+                    && window
+                        .context_stack()
+                        .last()
+                        .is_some_and(|context| context.contains("TextView")));
+            if !(self.composer.focus_handle(cx).is_focused(window)
+                || self.focus_handle.is_focused(window)
+                || reading)
                 || window.has_pending_keystrokes()
                 || !self.extension.dialogs.is_empty()
                 || self.live.model_picker
                 || self.live.history_picker
                 || self.live.effort_picker
+                || self.live.profile_picker
+                || self.live.permission_picker
+                || self.live.review_picker
                 || self.live.link_menu.is_some()
                 || self.usage.context_details_open
                 || self.genui.expanded().is_some()
                 || self.slash_menu_open(cx)
+                || self.path_menu_showing
             {
                 return false;
             }
@@ -117,11 +152,17 @@ impl SessionView {
                 return true;
             }
             (false, false, "g") => {
+                let row = self.previous_reply_row(state.logical_scroll_top());
+                self.on_user_scroll(cx);
                 state.scroll_to(ListOffset {
-                    item_ix: self.previous_reply_row(state.logical_scroll_top()),
+                    item_ix: row,
                     offset_in_item: px(0.),
                 });
-                None
+                if row == 0 {
+                    self.request_previous_reply(cx);
+                }
+                cx.notify();
+                return true;
             }
             (_, false, "home") => {
                 state.scroll_to(ListOffset {
@@ -158,6 +199,8 @@ impl SessionView {
             div()
                 .debug_selector(|| "browse-mode".into())
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full()
                 .child(
                     div()

@@ -841,8 +841,7 @@ fn five_answers() -> impl Fn(&Value) -> Vec<Value> {
     }
 }
 
-#[gpui::test]
-fn browse_gg_loads_one_older_page_and_rewinds_without_k(cx: &mut TestAppContext) {
+fn browse_history(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext, Played) {
     let (view, cx) = remote_tab(cx);
     let mut played = Played::attach(&view, cx);
     let pages = five_answers();
@@ -856,6 +855,13 @@ fn browse_gg_loads_one_older_page_and_rewinds_without_k(cx: &mut TestAppContext)
     played.play(&view, cx, &answer, |cx| probed(&view, cx));
     view.update_in(cx, |v, window, cx| v.focus_composer(window, cx));
     cx.run_until_parked();
+    (view, cx, played)
+}
+
+#[gpui::test]
+fn browse_gg_loads_one_older_page_and_rewinds_without_k(cx: &mut TestAppContext) {
+    let (view, cx, mut played) = browse_history(cx);
+    let answer = five_answers();
     cx.simulate_keystrokes("alt-v home");
     assert!(view.read_with(cx, |v, _| v.browse.is_some()));
     cx.simulate_keystrokes("g g g g");
@@ -868,6 +874,25 @@ fn browse_gg_loads_one_older_page_and_rewinds_without_k(cx: &mut TestAppContext)
     let top = view.read_with(cx, |v, _| v.list.state().logical_scroll_top());
     assert_eq!(top.item_ix, 1, "jump to the newly loaded older reply");
     assert_eq!(top.offset_in_item, gpui_kit::px(0.));
+}
+
+#[gpui::test]
+fn scrolling_after_gg_keeps_the_readers_anchor_when_the_page_arrives(cx: &mut TestAppContext) {
+    let (view, cx, mut played) = browse_history(cx);
+    let answer = five_answers();
+    cx.simulate_keystrokes("alt-v home g g");
+    assert!(view.read_with(cx, |v, _| v.history_status().is_some()));
+    cx.simulate_keystrokes("j j");
+    let state = view.read_with(cx, |v, _| v.list.state());
+    let anchor = state.logical_scroll_top();
+    assert_eq!(anchor.item_ix, 1);
+    assert!(anchor.offset_in_item > gpui_kit::px(0.));
+    played.play(&view, cx, &answer, |cx| {
+        view.read_with(cx, |v, _| v.history_status().is_none())
+    });
+    let top = state.logical_scroll_top();
+    assert_eq!(top.item_ix, anchor.item_ix + 1);
+    assert_eq!(top.offset_in_item, anchor.offset_in_item);
 }
 
 /// Scrolled up until the newest page is let go, the session still said what it

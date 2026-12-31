@@ -341,6 +341,7 @@ pub struct SessionView {
     /// The `@` file menu's files and highlight (see `view::path_menu`):
     /// references are inline text, so nothing here becomes a tile.
     path_menu: view::PathMenu,
+    path_menu_showing: bool,
     /// Images waiting to go with the next prompt, shown as the numbered
     /// thumbnails of its strip and sent in that order; the N-th is the one
     /// the text's `[Image #N]` token names.
@@ -430,6 +431,7 @@ pub struct SessionView {
     /// that left the window), since GPUI has no drag-leave hook.
     drop_over: bool,
     focus_handle: FocusHandle,
+    transcript_focus: FocusHandle,
     _io: Task<()>,
     /// Reads the resumed session file while the backend starts; a restart
     /// drops it with the read.
@@ -525,7 +527,11 @@ impl SessionView {
         .detach();
         let weak = cx.entity().downgrade();
         crate::features::diagnostics::watch_tab(weak.clone());
+        let focus_handle = cx.focus_handle();
         let subscriptions = vec![
+            cx.on_focus_out(&focus_handle, window, |this, _, _, _| {
+                this.cancel_reply_jump();
+            }),
             cx.subscribe_in(
                 &composer,
                 window,
@@ -595,6 +601,7 @@ impl SessionView {
             cx.intercept_keystrokes(move |event, window, cx| {
                 let consumed = weak
                     .update(cx, |this, cx| {
+                        this.cancel_reply_jump();
                         this.escape_key(&event.keystroke, cx);
                         let edited = this.composer_edit_key(&event.keystroke, window, cx);
                         let interrupted = this.interrupt_key(&event.keystroke, edited, window, cx);
@@ -692,6 +699,7 @@ impl SessionView {
             kisses_blown: 0,
             composer_len: 0,
             path_menu: view::PathMenu::default(),
+            path_menu_showing: false,
             attachments: Vec::new(),
             files: Vec::new(),
             checking_files: false,
@@ -738,7 +746,8 @@ impl SessionView {
             live_slots,
             live_layer,
             chrome: None,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
+            transcript_focus: cx.focus_handle(),
             _io: Task::ready(()),
             _preload: Task::ready(()),
             _provisional: Task::ready(()),

@@ -73,6 +73,8 @@ impl HintLayout {
             |_, _, _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
     }
 }
@@ -358,6 +360,8 @@ impl SessionView {
         let mut overlay = div()
             .debug_selector(|| "browse-hints".into())
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .overflow_hidden();
         if hints.choices.is_empty() {

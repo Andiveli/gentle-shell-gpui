@@ -3074,6 +3074,7 @@ impl Render for SessionView {
                 None => main.child(
                     div()
                         .id("transcript")
+                        .track_focus(&self.transcript_focus)
                         .relative()
                         .flex_1()
                         .min_h_0()
@@ -3172,7 +3173,6 @@ impl Render for SessionView {
                             )
                         })
                         .children(self.render_jump_down(cx))
-                        .children(self.render_browse(cx))
                         .child(self.hint_layout.measure_overlay())
                         .children(self.render_hints(cx))
                         .children(self.render_close_hint(cx))
@@ -3196,6 +3196,8 @@ impl Render for SessionView {
             })
             .map(|main| {
                 let (composer, strip) = self.render_composer(rem_size, window, cx);
+                let path_menu = self.render_path_menu(cx);
+                self.path_menu_showing = path_menu.is_some();
                 // Bar docks the composer in a strip across the pane, on a
                 // hairline; Prompt adds its status strip along the bottom.
                 let dock = super::input_style::style(cx) == InputStyle::Bar;
@@ -3234,7 +3236,7 @@ impl Render for SessionView {
                                 .when(todo_look == TodoStyle::Board && !surface_open, |d| {
                                     d.children(self.render_todo_board(rem_size, cx))
                                 })
-                                .children(self.render_path_menu(cx))
+                                .children(path_menu)
                                 .child(composer),
                         ),
                 )
@@ -3261,6 +3263,9 @@ impl Render for SessionView {
                 d.children(self.render_todo_panel(rem_size, true, cx))
             })
             .children(self.genui.render_templates(self.live_slots.cover(), cx))
+            // The frame belongs to the entire chat column, not its scrollable
+            // transcript. Keep the task header and draft inside it too.
+            .when(!surface_open, |d| d.children(self.render_browse(cx)))
             // Last, so it lies over the conversation and the composer both.
             // No `occlude()`: a drop anywhere on the tab must still reach it.
             .children(veil.then(|| self.render_drop_veil(cx)));
@@ -3280,6 +3285,7 @@ impl Render for SessionView {
             .on_action(cx.listener(Self::delete_to_line_end))
             .on_action(cx.listener(Self::clear_composer))
             .capture_action(cx.listener(Self::copy_selection))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.cancel_reply_jump()))
             .capture_key_down(cx.listener(Self::on_dialog_key))
             .capture_key_up(cx.listener(Self::on_key_up))
             .relative()

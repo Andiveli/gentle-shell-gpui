@@ -203,6 +203,7 @@ enum Fetch {
 pub(super) struct History {
     epoch: u64,
     refreshing: bool,
+    loading_before: bool,
     refresh_on_return: bool,
     changed_during_refresh: bool,
     stale_generations: HashSet<String>,
@@ -287,6 +288,7 @@ impl History {
 
     pub(super) fn invalidate(&mut self) -> u64 {
         self.refreshing = false;
+        self.loading_before = false;
         self.epoch = self.epoch.wrapping_add(1);
         self.status = None;
         self.retry = None;
@@ -649,6 +651,21 @@ impl SessionView {
         }
     }
 
+    /// Use the wheel's retry and in-flight guards. Repeated gg may join an
+    /// older page already on its way, never a refresh or a newer page.
+    pub(super) fn request_previous_reply(&mut self, cx: &mut Context<Self>) {
+        self.history_scroll(true, false, cx);
+        self.join_older_page();
+    }
+
+    fn join_older_page(&mut self) {
+        if self.history.loading_before
+            && let Some(browse) = &mut self.browse
+        {
+            browse.jump_epoch = Some(self.history.epoch);
+        }
+    }
+
     pub(super) fn history_scroll(&mut self, top: bool, bottom: bool, cx: &mut Context<Self>) {
         let failed = self.history.retry.as_ref().map(|(side, _)| *side);
         if self.history.refreshing
@@ -691,12 +708,16 @@ impl SessionView {
         } else {
             self.history.invalidate()
         };
+        self.history.loading_before = side == Side::Before;
         self.history.status = Some(language::text(cx, "session.history.loading").into());
         cx.notify();
         self.request(command, cx, move |this, result, cx| {
             if !this.history.current(epoch) {
                 return;
             }
+            this.history.loading_before = false;
+            let rewind = side == Side::Before
+                && this.browse.as_mut().and_then(|b| b.jump_epoch.take()) == Some(epoch);
             this.history.status = None;
             let page = result
                 .ok()
@@ -739,11 +760,17 @@ impl SessionView {
                     0
                 };
                 this.fetch_history(side, Fetch::Chunk(page, offset), cx);
+                if rewind {
+                    this.join_older_page();
+                }
                 return;
             }
             this.history_capture_anchor();
             let delta = this.history.project(side, page, &mut this.transcript);
             this.history_restore_anchor(delta, cx);
+            if rewind && delta > 0 {
+                this.rewind_prepend(delta as usize);
+            }
             if this.history.refresh_on_return
                 && this.history.detached.is_none()
                 && !this.transcript.running
