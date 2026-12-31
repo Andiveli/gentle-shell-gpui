@@ -94,6 +94,116 @@ fn visual_word_motions_keep_the_original_anchor(cx: &mut TestAppContext) {
     assert_yank(cx, "v w w b e y", "the fix");
 }
 
+/// One tall paragraph with explicit Markdown hard breaks. The first and
+/// third lines have identical glyphs so the desired column is unambiguous.
+fn multiline_reader(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+    let text = format!("alpha\\\nx\\\nalpha{}", "\\\nalpha".repeat(37));
+    let reply = json!({"role": "assistant", "content": [{"type": "text", "text": text}]});
+    let (view, cx) = reader(cx, &[reply]);
+    cx.simulate_resize(gpui_kit::size(px(880.), px(440.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("home");
+    let viewport = view.read_with(cx, |view, _| view.list.state().viewport_bounds());
+    let answer = bounds(cx, "answer-0-0");
+    assert!(answer.top() >= viewport.top() && answer.bottom() > viewport.bottom());
+    (view, cx)
+}
+
+#[gpui::test]
+fn visual_j_k_move_the_endpoint_but_browse_j_k_scroll(cx: &mut TestAppContext) {
+    let (view, cx) = multiline_reader(cx);
+    let state = view.read_with(cx, |view, _| view.list.state());
+    let position = || {
+        let top = state.logical_scroll_top();
+        (top.item_ix, top.offset_in_item)
+    };
+    let start = position();
+    cx.simulate_keystrokes("v j");
+    assert_eq!(position(), start, "the second line is already visible");
+    cx.simulate_keystrokes("k");
+    assert_eq!(position(), start);
+    assert_yank(cx, "y", "a");
+    cx.simulate_keystrokes("j");
+    let down = position();
+    assert!(down > start, "normal browse scrolling resumes after yank");
+    cx.simulate_keystrokes("k");
+    assert!(position() < down);
+}
+
+#[gpui::test]
+fn visual_j_keeps_the_anchor_and_column_across_a_short_line(cx: &mut TestAppContext) {
+    let (_view, cx) = multiline_reader(cx);
+    let before = bounds(cx, "answer-0-0");
+    assert_yank(cx, "v l l j j y", "alpha\nx\nalp");
+    assert_eq!(bounds(cx, "answer-0-0"), before);
+}
+
+#[gpui::test]
+fn visual_j_follows_a_soft_wrap_without_inserting_a_newline(cx: &mut TestAppContext) {
+    use gpui_kit::base::text::CaretAffinity;
+
+    let text = "word ".repeat(400);
+    let reply = json!({"role": "assistant", "content": [{"type": "text", "text": text}]});
+    let (view, cx) = reader(cx, &[reply]);
+    cx.simulate_keystrokes("home");
+    let answer = bounds(cx, "answer-0-0");
+    // Measure the wrap from the painted TextView rather than guessing a
+    // character count that depends on the platform font and reading width.
+    let second = view.read_with(cx, |view, cx| {
+        let state = view.markdown[&(0, 0)].0.read(cx);
+        let caret = |i| state.bounds_for_source_offset(i, CaretAffinity::Downstream);
+        let first = caret(0).expect("first word is visible");
+        (5..text.len())
+            .step_by(5)
+            .find(|&i| caret(i).is_some_and(|b| b.top() > first.top()))
+            .expect("the paragraph wraps within the viewport")
+    });
+    assert_yank(cx, "v j y", &text[..=second]);
+    assert_eq!(bounds(cx, "answer-0-0"), answer);
+}
+
+#[gpui::test]
+fn visual_j_k_keep_two_lines_of_context_until_the_document_edges(cx: &mut TestAppContext) {
+    let (view, cx) = multiline_reader(cx);
+    let viewport = view.read_with(cx, |view, _| view.list.state().viewport_bounds());
+    let answer = bounds(cx, "answer-0-0");
+    let line = f32::from(answer.size.height) / 40.;
+    let mut top = answer.top();
+    cx.simulate_keystrokes("v k");
+    assert_eq!(bounds(cx, "answer-0-0").top(), top);
+    for (key, lines) in [("j", 1..40), ("k", 0..39)] {
+        let start = top;
+        for index in lines {
+            let target: usize = if key == "j" { index } else { 38 - index };
+            // With six lines visible, moving from line 4 to 5 reveals line 7.
+            // Once the last line is visible, move the cursor without scrolling.
+            let context: usize = if key == "j" {
+                (target + 2).min(39)
+            } else {
+                target.saturating_sub(2)
+            };
+            let y = top + px(line * context as f32);
+            let overflow = if key == "j" {
+                (y + px(line) - viewport.bottom()).max(px(0.))
+            } else {
+                (viewport.top() - y).max(px(0.))
+            };
+            cx.simulate_keystrokes(key);
+            let next = bounds(cx, "answer-0-0").top();
+            let moved = if key == "j" { top - next } else { next - top };
+            assert!(
+                (f32::from(moved - overflow)).abs() <= 1.,
+                "{key} to line {target}: moved {moved:?}, overflow {overflow:?}"
+            );
+            top = next;
+        }
+        assert_ne!(top, start, "{key} must eventually reveal more text");
+        cx.simulate_keystrokes(key);
+        assert_eq!(bounds(cx, "answer-0-0").top(), top, "stop at the edge");
+    }
+    assert_yank(cx, "y", "a");
+}
+
 #[gpui::test]
 fn escape_cancels_visual_without_copying_or_leaving_browse(cx: &mut TestAppContext) {
     let (view, cx) = super::browse::draft_pane(cx);
