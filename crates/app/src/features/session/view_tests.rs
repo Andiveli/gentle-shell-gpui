@@ -3,6 +3,7 @@
 //! send, driven by simulated clicks.
 
 mod browse;
+mod browse_tools;
 pub(in crate::features) mod command_center;
 mod conversation_only;
 mod lost_message;
