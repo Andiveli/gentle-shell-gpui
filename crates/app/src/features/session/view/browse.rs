@@ -2,7 +2,7 @@
 
 use gpui_kit::*;
 
-use super::{SessionView, hints::Hints, language, ui};
+use super::{Block, GroupRow, Item, Row, SessionView, composer, hints::Hints, language};
 use crate::features::session::Abort;
 
 #[derive(Default)]
@@ -20,6 +20,30 @@ impl SessionView {
         self.browse = None;
         self.focus_composer(window, cx);
         cx.notify();
+    }
+
+    // Search loaded rows, not just the ones the virtual list has measured.
+    // Inside a reply, rewind it; at its start, look strictly above it.
+    fn previous_reply_row(&self, top: ListOffset) -> usize {
+        let end = top.item_ix + usize::from(top.offset_in_item > px(0.));
+        (1..end)
+            .rev()
+            .find(|&row| {
+                let Some(Row::Item(ix)) = self.list.row(row) else {
+                    return false;
+                };
+                if matches!(self.list.group(ix), Some(GroupRow::Hidden | GroupRow::Summary)) {
+                    return false;
+                }
+                matches!(
+                    &self.transcript.items[ix],
+                    Item::Assistant { blocks, streaming: false, .. }
+                        if blocks.iter().any(|block| {
+                            matches!(block, Block::Text(text) if !text.trim().is_empty())
+                        })
+                )
+            })
+            .unwrap_or(0)
     }
 
     pub(in crate::features::session) fn browse_key(
@@ -83,7 +107,14 @@ impl SessionView {
                 browse.pending_g = true;
                 return true;
             }
-            (false, false, "g" | "home") => {
+            (false, false, "g") => {
+                state.scroll_to(ListOffset {
+                    item_ix: self.previous_reply_row(state.logical_scroll_top()),
+                    offset_in_item: px(0.),
+                });
+                None
+            }
+            (_, false, "home") => {
                 state.scroll_to(ListOffset {
                     item_ix: 0,
                     offset_in_item: px(0.),
@@ -118,16 +149,18 @@ impl SessionView {
             div()
                 .debug_selector(|| "browse-mode".into())
                 .absolute()
-                .bottom(rems(0.75))
-                .left(rems(1.))
-                .max_w_full()
-                .rounded_lg()
-                .bg(ui::surface())
-                .text_color(ui::fg())
-                .text_sm()
-                .px_2()
-                .py_1()
-                .child(language::text(cx, "session.view.browse_mode"))
+                .size_full()
+                .child(
+                    div()
+                        .id("browse-chat-frame")
+                        .debug_selector(|| "browse-chat-frame".into())
+                        .role(Role::Group)
+                        .aria_label(language::text(cx, "session.view.browse_mode"))
+                        .size_full()
+                        .rounded_2xl()
+                        .border_1()
+                        .border_color(composer::focus_edge()),
+                )
                 .into_any_element(),
         )
     }

@@ -32,7 +32,20 @@ use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
 use gentle_core::transcript::format_tokens;
 
+/// The keyboard focus edge belongs to the composer or the transcript, never both.
+pub(super) fn focus_edge() -> Hsla {
+    ui::petal().opacity(0.45)
+}
+
 impl SessionView {
+    fn composer_edge(&self, rest: Hsla) -> Hsla {
+        if self.composer_focused && self.browse.is_none() {
+            focus_edge()
+        } else {
+            rest
+        }
+    }
+
     /// While the agent works a light runs round the composer's action
     /// button (stop, or send while you steer), just outside it, on the live
     /// overlay. Round buttons get a round lap (the orbit's corner radius
@@ -529,11 +542,7 @@ impl SessionView {
             .right(out)
             .rounded_2xl()
             .border_1()
-            .border_color(if self.composer_focused {
-                ui::petal().opacity(0.45)
-            } else {
-                ui::border()
-            })
+            .border_color(self.composer_edge(ui::border()))
             .bg(ui::surface())
             .shadow_lg()
     }
@@ -687,14 +696,7 @@ impl SessionView {
             .children(self.action_ring(style));
         let spacer = || div().flex_1().min_w_0();
         let row = || h_flex().w_full().min_w_0().gap_1p5().items_center();
-        // The line or frame a focused composer lights up.
-        let edge = |rest: Hsla| {
-            if self.composer_focused {
-                ui::petal().opacity(0.45)
-            } else {
-                rest
-            }
-        };
+        let edge = |rest| self.composer_edge(rest);
         let weak = cx.entity().downgrade();
         let attachments = attach_strip(
             (&self.attachments, &self.files, &self.pasted),

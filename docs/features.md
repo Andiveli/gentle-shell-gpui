@@ -313,7 +313,7 @@ Gentle Shell's rose and pixel wordmark, written in like the terminal intro. It f
 
 ### Conversation — Streaming answers and live tool cards
 
-**Read without changing a draft.** With the composer focused, press Alt+V. Scroll with `j` / `k`, Ctrl+D / Ctrl+U (half page), or Ctrl+F / Ctrl+B (full page). Use `gg` / `G` for the start or end of the loaded conversation. Press Esc or `i` to resume typing.
+**Read without changing a draft.** With the composer focused, press Alt+V. The focus outline moves to the chat. Scroll with `j` / `k`, Ctrl+D / Ctrl+U (half page), or Ctrl+F / Ctrl+B (full page). Press `gg` to return to the start of the reply you are reading. Press `gg` again to jump to the previous reply, skipping prompts. Ctrl+Home goes to the start of the loaded conversation; `G` goes to the end. Press Esc or `i` to resume typing.
 
 **Open a link or copy text.** In browse mode, press `f` to show letters directly on visible links and copy buttons. Type the label over a link to open it using your browser preference, or the label over a copy button to copy the code block or message. Press Esc to dismiss the labels and keep reading. You can use `f` anywhere in a long reply; the entire reply does not need to fit on screen.
 
