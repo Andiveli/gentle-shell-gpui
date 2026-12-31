@@ -2,7 +2,7 @@
 
 use gpui_kit::*;
 
-use super::{Block, GroupRow, Item, Row, SessionView, composer, hints::Hints, language};
+use super::{Block, GroupRow, Item, Row, SessionView, hints::Hints, language};
 use crate::features::session::Abort;
 
 #[derive(Default)]
@@ -15,13 +15,23 @@ pub(in crate::features::session) struct Browse {
 }
 
 impl SessionView {
+    pub(crate) fn browse_focused(&self, window: &Window) -> bool {
+        self.browse.is_some() && self.focus_handle.is_focused(window)
+    }
+
+    pub(in crate::features::session) fn clear_browse(&mut self, cx: &mut Context<Self>) {
+        if self.browse.take().is_some() {
+            self.remeasure_live_reply();
+            cx.emit(crate::features::session::SessionEvent::BrowseFocusChanged);
+        }
+    }
+
     pub(in crate::features::session) fn leave_browse(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.browse = None;
-        self.remeasure_live_reply();
+        self.clear_browse(cx);
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -119,6 +129,7 @@ impl SessionView {
             self.browse = Some(Browse::default());
             self.remeasure_live_reply();
             window.focus(&self.focus_handle, cx);
+            cx.emit(crate::features::session::SessionEvent::BrowseFocusChanged);
             cx.notify();
             return true;
         }
@@ -223,10 +234,7 @@ impl SessionView {
                         .debug_selector(|| "browse-chat-frame".into())
                         .role(Role::Group)
                         .aria_label(language::text(cx, "session.view.browse_mode"))
-                        .size_full()
-                        .rounded_2xl()
-                        .border_1()
-                        .border_color(composer::focus_edge()),
+                        .size_full(),
                 )
                 .into_any_element(),
         )

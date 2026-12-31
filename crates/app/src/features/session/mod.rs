@@ -126,6 +126,8 @@ pub enum SessionEvent {
     Dictated(voice::Dictated),
     /// The session's Agents window was opened or closed.
     AgentsPanelChanged,
+    /// Repaint the workspace edge when keyboard browsing gains or loses focus.
+    BrowseFocusChanged,
     /// A helper was picked in the composer's Helpers card: show its
     /// activity in the docked Agents panel when it is open, else in the
     /// Agents window ([`SessionView::show_agent_activity`]).
@@ -549,7 +551,7 @@ impl SessionView {
                     InputEvent::Focus | InputEvent::Blur => {
                         this.composer_focused = matches!(event, InputEvent::Focus);
                         if this.composer_focused {
-                            this.browse = None;
+                            this.clear_browse(cx);
                             this.start_composer_pulse(cx);
                         }
                         cx.notify();

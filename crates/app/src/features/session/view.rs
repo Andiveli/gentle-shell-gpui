@@ -2973,7 +2973,7 @@ impl Render for SessionView {
         // the composer stays, to talk about it. A web view there hides while
         // the `/` menu, which opens over it, is up, or the tab isn't shown.
         if !self.extension.dialogs.is_empty() {
-            self.browse = None;
+            self.clear_browse(cx);
         }
         let expanded = self.genui.expanded();
         let surface_open = expanded.is_some();
