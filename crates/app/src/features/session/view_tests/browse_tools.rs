@@ -1,0 +1,63 @@
+use super::*;
+
+fn reader<'a>(
+    cx: &'a mut TestAppContext,
+    messages: &[Value],
+) -> (Entity<SessionView>, &'a mut VisualTestContext) {
+    let (view, cx) = rooted_tab(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.enable_test_composer(cx);
+        view.transcript.load_messages(messages);
+        view.sync_view(cx);
+        view.focus_composer(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-v");
+    (view, cx)
+}
+
+#[gpui::test]
+fn search_reveals_an_offscreen_message(cx: &mut TestAppContext) {
+    let mut messages = vec![json!({"role": "user", "content": "ordinary"}); 100];
+    messages[12] = json!({"role": "user", "content": "needle"});
+    let (view, cx) = reader(cx, &messages);
+    let state = view.read_with(cx, |view, _| view.list.state());
+    let visible = || {
+        let viewport = state.viewport_bounds();
+        state
+            .bounds_for_item(13)
+            .is_some_and(|row| row.bottom() > viewport.top() && row.top() < viewport.bottom())
+    };
+    assert!(!visible());
+    cx.simulate_keystrokes("/ n e e d l e enter");
+    cx.run_until_parked();
+    assert!(visible(), "search must reveal the matched message");
+}
+
+#[gpui::test]
+fn visual_yank_copies_the_selected_reply(cx: &mut TestAppContext) {
+    let reply = json!({"role": "assistant", "content": [{"type": "text", "text": "the fix"}]});
+    let (_view, cx) = reader(cx, &[reply]);
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+    cx.simulate_keystrokes("v y");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("the fix"));
+}
+
+#[gpui::test]
+fn link_hint_opens_only_the_chosen_destination(cx: &mut TestAppContext) {
+    let reply = json!({"role": "assistant", "content": [{
+        "type": "text", "text": "[Guide](https://example.com/guide)"
+    }]});
+    let (_view, cx) = reader(cx, &[reply]);
+    cx.update(|_, cx| {
+        crate::features::browser::external::set_test_agent_pages(
+            gentle_core::web_browsers::AgentPages::Browser,
+            cx,
+        );
+    });
+    cx.simulate_keystrokes("f");
+    assert_eq!(cx.opened_url(), None);
+    cx.simulate_keystrokes("a");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/guide"));
+}
