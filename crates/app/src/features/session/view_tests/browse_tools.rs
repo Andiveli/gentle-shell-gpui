@@ -77,6 +77,46 @@ fn code_hint_copies_the_block_not_a_link_inside_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn hints_skip_folded_tool_notes(cx: &mut TestAppContext) {
+    let messages = [
+        json!({"role": "assistant", "content": [
+            {"type": "text", "text": "[Guide](https://example.com)"},
+            {"type": "toolCall", "id": "a", "name": "read", "arguments": {"path": "a"}}
+        ]}),
+        json!({"role": "toolResult", "toolCallId": "a", "toolName": "read",
+            "content": [{"type": "text", "text": "ok"}], "isError": false}),
+    ];
+    let (_view, cx) = reader(cx, &messages);
+    cx.update(|_, cx| {
+        crate::features::browser::external::set_test_agent_pages(
+            gentle_core::web_browsers::AgentPages::Browser,
+            cx,
+        );
+    });
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+    cx.simulate_keystrokes("f a");
+    assert_eq!(cx.opened_url(), None);
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("before"));
+}
+
+#[gpui::test]
+fn hints_include_formatted_link_labels(cx: &mut TestAppContext) {
+    let reply = json!({"role": "assistant", "content": [{
+        "type": "text", "text": "[**Guide**](https://example.com/guide)"
+    }]});
+    let (_view, cx) = reader(cx, &[reply]);
+    cx.update(|_, cx| {
+        crate::features::browser::external::set_test_agent_pages(
+            gentle_core::web_browsers::AgentPages::Browser,
+            cx,
+        );
+    });
+    cx.simulate_keystrokes("f a");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/guide"));
+}
+
+#[gpui::test]
 fn link_hint_opens_only_the_chosen_destination(cx: &mut TestAppContext) {
     let reply = json!({"role": "assistant", "content": [{
         "type": "text", "text": "[Guide](https://example.com/guide)"
