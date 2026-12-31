@@ -61,6 +61,7 @@ pub(super) use activity::parse_rate_limit;
 pub(super) use browse::Browse;
 pub(super) use cards::{custom_markdown, markdown_custom};
 pub(crate) use dialogs::{checkbox_box, checkbox_option};
+pub(super) use hints::HintLayout;
 use live::{ConfirmedSkill, Relay, Span, TICK, label_stamp, ticker_needed, track};
 pub(super) use live::{Live, RateLimit};
 pub(super) use path_menu::PathMenu;
@@ -321,6 +322,7 @@ impl SessionView {
                 self.live.skills.clear();
             }
             let from = dirty.from.min(self.transcript.items.len());
+            self.hint_layout.invalidate(if dirty.reset { 0 } else { from });
             self.segment_plans.get_mut().retain(|&(ix, _), _| ix < from);
             self.sync_markdown(from, cx);
             self.track_live(from);
@@ -505,7 +507,7 @@ impl SessionView {
         text: &str,
         id: impl Into<ElementId>,
         segment_key: (usize, usize),
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> ContextMenu<Stateful<Div>> {
         let diagrams = self.diagrams.clone();
         let blocks = if has_mermaid(text) {
@@ -532,12 +534,23 @@ impl SessionView {
             entry.1.clone()
         };
         // A remote answer names the host's paths, never this computer's.
+        let session = cx.entity().downgrade();
         let local_paths = |view: TextView| {
             view.plugin(paths::AnswerPaths {
                 lookup: self.paths.clone(),
-                view: cx.entity().downgrade(),
+                view: session.clone(),
             })
         };
+        // The thread and custom cards also use this renderer, but aren't
+        // targets in the main transcript.
+        let answer = self
+            .markdown
+            .get(&segment_key)
+            .is_some_and(|(s, ..)| s == state)
+            && matches!(
+                self.transcript.items.get(segment_key.0),
+                Some(Item::Assistant { .. })
+            );
         let mut column = v_flex().gap_2();
         match plan {
             gentle_core::markdown::MarkdownPlan::Segmented(segments)
@@ -572,13 +585,17 @@ impl SessionView {
                     }
                     .unwrap_or_else(|| text[segment.range.clone()].to_string());
                     let diagrams = diagrams.clone();
-                    let view = TextView::markdown(
-                        SharedString::from(format!(
-                            "answer-segment-{}-{}-{}-{}",
-                            segment_key.0, segment_key.1, segment.range.start, open
-                        )),
-                        source,
-                    )
+                    let view = if answer && !code {
+                        self.hint_layout.prose(key, &source, cx)
+                    } else {
+                        TextView::markdown(
+                            SharedString::from(format!(
+                                "answer-segment-{}-{}-{}-{}",
+                                segment_key.0, segment_key.1, segment.range.start, open
+                            )),
+                            source,
+                        )
+                    }
                     .selectable(true)
                     .on_link_click(links::on_link_click(cx.entity().downgrade()))
                     .style(ui::prose_style())
@@ -602,7 +619,14 @@ impl SessionView {
                                     .border_color(ui::border())
                                     .p(rems(10. / 16.))
                                     .bg(ui::surface())
-                                    .child(code_block_header(&block, cx))
+                                    .child(code_block_header(&block, cx).when(answer, |header| {
+                                        let target = if !open && preview.is_some() {
+                                            hints::CopyTarget::Folded
+                                        } else {
+                                            hints::CopyTarget::Code(block.code())
+                                        };
+                                        self.hint_layout.buttons.track(header, key.0, target)
+                                    }))
                                     .child(
                                         div()
                                             .debug_selector(move || {
@@ -739,8 +763,18 @@ impl SessionView {
                 }
             }
             _ => {
+                let buttons = self.hint_layout.buttons.clone();
                 column = column.child(
                     prose(cx.entity().downgrade(), state)
+                        .when(answer, |view| {
+                            view.code_block_actions(move |block, _, cx| {
+                                buttons.track(
+                                    native_code_header(block, cx),
+                                    segment_key.0,
+                                    hints::CopyTarget::Code(block.code()),
+                                )
+                            })
+                        })
                         .image_source(move |uri| {
                             diagrams.image(uri).unwrap_or_else(|| uri.clone().into())
                         })
@@ -1936,6 +1970,11 @@ impl SessionView {
             .mt(rems(-4. / 16.))
             .invisible()
             .group_hover("assistant", |s| s.visible())
+            .map(|row| {
+                self.hint_layout
+                    .buttons
+                    .track(row, ix, hints::CopyTarget::Message)
+            })
             .child(
                 ActionButton::new(("copy-answer", ix))
                     .ghost()
@@ -1993,6 +2032,11 @@ impl SessionView {
             .mt(px(2.))
             .invisible()
             .group_hover("user", |s| s.visible())
+            .map(|row| {
+                self.hint_layout
+                    .buttons
+                    .track(row, ix, hints::CopyTarget::Message)
+            })
             .child(
                 div()
                     .debug_selector(move || format!("copy-message-{ix}"))
@@ -2885,6 +2929,7 @@ thread_local! {
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::shared::diagnostics::render("SessionView");
+        self.hint_layout.buttons = Default::default();
         #[cfg(test)]
         RENDERS.with(|renders| renders.set(renders.get() + 1));
         // Its indicators on the live layer are placed again as it draws.
@@ -3113,6 +3158,7 @@ impl Render for SessionView {
                         })
                         .children(self.render_jump_down(cx))
                         .children(self.render_browse(cx))
+                        .child(self.hint_layout.measure_overlay())
                         .children(self.render_hints(cx))
                         .children(self.render_close_hint(cx))
                         // The corner widget: dropped anywhere on the

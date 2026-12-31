@@ -414,6 +414,7 @@ pub struct SessionView {
     /// The conversation's virtualized list and its per-item display caches.
     list: view::TranscriptList,
     browse: Option<view::Browse>,
+    hint_layout: view::HintLayout,
     /// Where the live indicators of the conversation and the composer sit,
     /// and the layer that draws them moving (see [`crate::shared::overlay`]).
     live_slots: crate::shared::overlay::LiveSlots,
@@ -733,6 +734,7 @@ impl SessionView {
             _banner_anim: Task::ready(()),
             list: view::TranscriptList::new(),
             browse: None,
+            hint_layout: Default::default(),
             live_slots,
             live_layer,
             chrome: None,

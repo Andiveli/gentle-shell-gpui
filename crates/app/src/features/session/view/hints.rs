@@ -1,20 +1,21 @@
 //! Keyboard choices for the painted conversation. Never derive a URL from
 //! a substring (in particular, text in a code block is not a link).
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use gentle_core::markdown::{MarkdownPlan, SegmentKind};
 use gpui_kit::base::text::{
     CaretAffinity, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
-    editor_host::{BlockNode, parse_markdown},
+    editor_host::parse_markdown,
     markdown_ast::Node,
 };
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::*;
 
-use super::{
-    Block, Browse, GroupRow, Item, SessionView, assistant_visible, code_preview, h_flex, language,
-    links, ui, v_flex,
-};
+use super::{Block, Browse, GroupRow, Item, SessionView, assistant_visible, language, links, ui};
 
 // Single keys are prefix-free. A held f must never choose its own target.
 const KEYS: &str = "abcdeghijklmnopqrstuvwxyz";
@@ -30,7 +31,85 @@ enum Choice {
 pub(super) struct Hints {
     viewport: Bounds<Pixels>,
     top: (usize, Pixels),
-    choices: Vec<Choice>,
+    origin: Point<Pixels>,
+    choices: Vec<(Point<Pixels>, Choice)>,
+}
+
+type SegmentKey = (usize, usize, usize);
+
+#[derive(Default)]
+pub(in crate::features::session) struct HintLayout {
+    segments: RefCell<HashMap<SegmentKey, Entity<TextViewState>>>,
+    origin: Rc<Cell<Point<Pixels>>>,
+    pub(super) buttons: Buttons,
+}
+
+impl HintLayout {
+    pub(super) fn invalidate(&mut self, from: usize) {
+        self.segments.get_mut().retain(|key, _| key.0 < from);
+        self.buttons = Buttons::default();
+    }
+
+    // TextView::markdown owns an anonymous state. Keep the actual state we
+    // paint so an offset is always local to the correct segment.
+    pub(super) fn prose(
+        &self,
+        key: SegmentKey,
+        source: &str,
+        cx: &mut Context<SessionView>,
+    ) -> TextView {
+        let mut segments = self.segments.borrow_mut();
+        let state = segments
+            .entry(key)
+            .or_insert_with(|| cx.new(|cx| TextViewState::markdown(source, cx).hit_testable(true)));
+        TextView::new(state)
+    }
+
+    // The list can have a left gutter. Its origin isn't the overlay's.
+    pub(super) fn measure_overlay(&self) -> impl IntoElement + use<> {
+        let origin = self.origin.clone();
+        canvas(
+            move |bounds, _, _| origin.set(bounds.origin),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum CopyTarget {
+    Message,
+    Code(SharedString),
+    Folded,
+}
+
+struct Button {
+    ix: usize,
+    bounds: Bounds<Pixels>,
+    target: CopyTarget,
+}
+
+// A fresh sink per render. TextView's code action callback requires Send + Sync.
+#[derive(Clone, Default)]
+pub(super) struct Buttons(Arc<Mutex<Vec<Button>>>);
+
+impl Buttons {
+    pub(super) fn track(&self, row: Div, ix: usize, target: CopyTarget) -> Div {
+        let buttons = self.0.clone();
+        row.on_children_prepainted(move |children, _, _| {
+            // Both code headers put Copy last. The message bar has just Copy.
+            if let Some(&bounds) = children.last()
+                && let Ok(mut buttons) = buttons.lock()
+            {
+                buttons.push(Button {
+                    ix,
+                    bounds,
+                    target: target.clone(),
+                });
+            }
+        })
+    }
 }
 
 impl Browse {
@@ -78,14 +157,48 @@ impl MarkdownPlugin for Links {
     }
 }
 
+impl Links {
+    fn painted(
+        state: &TextViewState,
+        source: &str,
+        viewport: Bounds<Pixels>,
+        choices: &mut Vec<(Point<Pixels>, Choice)>,
+    ) {
+        if state.is_parsing() || state.rendered_text().source() != source {
+            return;
+        }
+        let found = Self::default();
+        let extensions = MarkdownExtensions::default().plugin(found.clone());
+        if parse_markdown(source, Arc::new(extensions)).is_err() {
+            return;
+        }
+        if let Ok(links) = found.0.lock() {
+            for (offset, url) in links.iter() {
+                // A caret has zero width, so a rectangle intersection would
+                // discard even the links directly under the reader's eyes.
+                if let Some(b) = state.bounds_for_source_offset(*offset, CaretAffinity::Downstream)
+                    && b.left() >= viewport.left()
+                    && b.left() < viewport.right()
+                    && b.top() >= viewport.top()
+                    && b.bottom() <= viewport.bottom()
+                {
+                    choices.push((b.origin, Choice::Link(url.clone())));
+                }
+            }
+        }
+    }
+}
+
 impl SessionView {
-    fn collect_hints(&self, window: &Window, cx: &App) -> Hints {
+    fn collect_hints(&self, cx: &App) -> Hints {
         let state = self.list.state();
         let viewport = state.viewport_bounds();
         let top = state.logical_scroll_top();
         let mut choices = Vec::new();
         let mut copies = Vec::new();
         let plans = self.segment_plans.borrow();
+        let segments = self.hint_layout.segments.borrow();
+        let buttons = self.hint_layout.buttons.0.lock().ok();
         for ix in top.item_ix.saturating_sub(1)..self.transcript.items.len() {
             let Some(row) = state.bounds_for_item(ix + 1) else {
                 break;
@@ -103,8 +216,7 @@ impl SessionView {
             {
                 continue;
             }
-            let whole = row.top() >= viewport.top() && row.bottom() <= viewport.bottom();
-            let mut copyable = whole;
+            let mut copyable = true;
             if let Some(super::Prepared::Bubble(cell)) = self.list.prepared(ix) {
                 // A skill row can stand for a hidden prompt, and a long bubble
                 // may be folded. Never advertise the underlying payload.
@@ -129,67 +241,63 @@ impl SessionView {
                         copyable = false;
                         continue;
                     };
-                    let state = entity.read(cx);
-                    // Segmented code cards have their own TextViews. The whole
-                    // answer state's geometry cannot be used for those cards.
-                    let segmented = matches!(plans.get(&key), Some((_, MarkdownPlan::Segmented(parts)))
-                        if parts.iter().any(|s| s.kind == SegmentKind::Code));
-                    if super::has_mermaid(text)
-                        || (segmented && !whole)
-                        || (!segmented
-                            && (state.is_parsing() || state.rendered_text().source() != text))
-                    {
+                    if super::has_mermaid(text) {
                         copyable = false;
                         continue;
                     }
-                    let found = Links::default();
-                    let extensions = MarkdownExtensions::default().plugin(found.clone());
-                    let Ok(nodes) = parse_markdown(text, Arc::new(extensions)) else {
-                        copyable = false;
-                        continue;
-                    };
-                    if let Ok(links) = found.0.lock() {
-                        for (offset, url) in links.iter() {
-                            if whole
-                                || state
-                                    .bounds_for_source_offset(*offset, CaretAffinity::Downstream)
-                                    .is_some_and(|b| {
-                                        b.left() >= viewport.left()
-                                            && b.left() < viewport.right()
-                                            && b.top() >= viewport.top()
-                                            && b.bottom() <= viewport.bottom()
-                                    })
+                    if let Some((_, MarkdownPlan::Segmented(parts))) = plans.get(&key)
+                        && parts.iter().any(|s| s.kind == SegmentKind::Code)
+                    {
+                        for part in parts {
+                            let key = (ix, block_ix, part.range.start);
+                            if part.kind != SegmentKind::Code
+                                && let Some(segment) = segments.get(&key)
+                                && let Some(source) = text.get(part.range.clone())
                             {
-                                choices.push(Choice::Link(url.clone()));
+                                Links::painted(segment.read(cx), source, viewport, &mut choices);
                             }
                         }
-                    }
-                    for node in nodes {
-                        let BlockNode::CodeBlock(code) = node else {
-                            continue;
-                        };
-                        let body = code.code();
-                        if segmented && code_preview(&body, code.lang().as_deref()).is_some() {
-                            // Do not copy the hidden portion of a collapsed card.
-                            copyable = false;
-                        } else if whole {
-                            copies.push(Choice::Code(body.to_string()));
-                        }
+                    } else {
+                        Links::painted(entity.read(cx), text, viewport, &mut choices);
                     }
                 }
             }
-            if copyable
-                && let Some(text) = self.message_text(ix).filter(|s| !s.is_empty())
-            {
-                copies.push(Choice::Message(text));
+            if let Some(buttons) = &buttons {
+                let buttons = buttons.iter().filter(|b| b.ix == ix);
+                // A preview's copy payload contains lines that weren't drawn.
+                copyable &= !buttons.clone().any(|b| matches!(b.target, CopyTarget::Folded));
+                for button in buttons {
+                    let b = button.bounds;
+                    if b.top() < viewport.top()
+                        || b.bottom() > viewport.bottom()
+                        || b.left() < viewport.left()
+                        || b.right() > viewport.right()
+                        || b.top() < row.top()
+                        || b.bottom() > row.bottom()
+                    {
+                        continue;
+                    }
+                    let choice = match &button.target {
+                        CopyTarget::Code(code) => Choice::Code(code.to_string()),
+                        CopyTarget::Message if copyable => {
+                            let Some(text) = self.message_text(ix).filter(|s| !s.is_empty()) else {
+                                continue;
+                            };
+                            Choice::Message(text)
+                        }
+                        _ => continue,
+                    };
+                    copies.push((b.origin, choice));
+                }
             }
         }
+        copies.dedup();
         choices.extend(copies);
-        let rows = f32::from(viewport.size.height) / f32::from(window.rem_size());
-        choices.truncate(KEYS.len().min(((rows - 4.) / 1.5) as usize));
+        choices.truncate(KEYS.len());
         Hints {
             viewport,
             top: (top.item_ix, top.offset_in_item),
+            origin: self.hint_layout.origin.get(),
             choices,
         }
     }
@@ -197,7 +305,7 @@ impl SessionView {
     pub(super) fn hint_key(
         &mut self,
         key: &Keystroke,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.genui.expanded().is_some() || self.live.link_menu.is_some() {
@@ -210,7 +318,7 @@ impl SessionView {
             browse.pending_g = false;
             if browse.hints.is_none() {
                 self.live.glide = None;
-                let hints = self.collect_hints(window, cx);
+                let hints = self.collect_hints(cx);
                 if let Some(browse) = &mut self.browse {
                     browse.hints = Some(hints);
                 }
@@ -225,10 +333,10 @@ impl SessionView {
         let Some(ix) = KEYS.find(key.key.as_str()).filter(|_| key.key.len() == 1) else {
             return true;
         };
-        if hints != self.collect_hints(window, cx) {
+        if hints != self.collect_hints(cx) {
             return true;
         }
-        match hints.choices.into_iter().nth(ix) {
+        match hints.choices.into_iter().nth(ix).map(|(_, action)| action) {
             Some(Choice::Link(url)) => {
                 if let Some(open) = links::open_link(&url, cx) {
                     cx.emit(open);
@@ -242,45 +350,40 @@ impl SessionView {
 
     pub(super) fn render_hints(&self, cx: &App) -> Option<AnyElement> {
         let hints = self.browse.as_ref()?.hints.as_ref()?;
-        let mut picker = v_flex()
+        let mut overlay = div()
             .debug_selector(|| "browse-hints".into())
             .absolute()
-            .left(rems(1.))
-            .right(rems(1.))
-            .top(rems(0.5))
-            .rounded_lg()
-            .bg(ui::surface())
-            .text_color(ui::fg())
-            .text_sm()
-            .p_2();
+            .size_full()
+            .overflow_hidden();
         if hints.choices.is_empty() {
-            picker = picker.child(language::text(cx, "session.view.no_hints"));
-        }
-        for (key, choice) in KEYS.chars().zip(&hints.choices) {
-            let (kind, text) = match choice {
-                Choice::Link(url) => (language::text(cx, "session.view.open_link"), url),
-                Choice::Code(code) => (language::text(cx, "session.view.copy_code"), code),
-                Choice::Message(text) => (language::text(cx, "session.view.copy_message"), text),
-            };
-            picker = picker.child(
-                h_flex()
-                    .gap_2()
-                    .h(rems(1.5))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(ui::accent())
-                            .child(key.to_string()),
-                    )
-                    .child(div().flex_none().child(kind))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(gentle_core::text::first_line(text, 120)),
-                    ),
+            overlay = overlay.child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .rounded_md()
+                    .bg(ui::surface())
+                    .text_color(ui::fg())
+                    .px_2()
+                    .child(language::text(cx, "session.view.no_hints")),
             );
         }
-        Some(picker.into_any_element())
+        for (key, (position, _)) in KEYS.chars().zip(&hints.choices) {
+            overlay = overlay.child(
+                div()
+                    .debug_selector(move || format!("browse-hint-{key}"))
+                    .absolute()
+                    .left(position.x - hints.origin.x)
+                    .top(position.y - hints.origin.y)
+                    .rounded_sm()
+                    .bg(ui::fg())
+                    .text_color(ui::surface())
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .px_1()
+                    .child(key.to_string()),
+            );
+        }
+        Some(overlay.into_any_element())
     }
 }

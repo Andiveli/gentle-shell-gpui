@@ -315,7 +315,7 @@ Gentle Shell's rose and pixel wordmark, written in like the terminal intro. It f
 
 **Read without changing a draft.** With the composer focused, press Alt+V. Scroll with `j` / `k`, Ctrl+D / Ctrl+U (half page), or Ctrl+F / Ctrl+B (full page). Use `gg` / `G` for the start or end of the loaded conversation. Press Esc or `i` to resume typing.
 
-**Open a link or copy text.** In browse mode, press `f` to list eligible actions for the visible conversation. Press the letter beside a destination to open it using your browser preference, or choose a code block or message to copy. Esc closes the list. The list shows up to 25 actions, links first, and omits folded or partially visible content when the app cannot verify the target.
+**Open a link or copy text.** In browse mode, press `f` to show letters directly on visible links and copy buttons. Type the label over a link to open it using your browser preference, or the label over a copy button to copy the code block or message. Press Esc to dismiss the labels and keep reading. You can use `f` anywhere in a long reply; the entire reply does not need to fit on screen.
 
 While the agent works, its steps and the short notes it writes between them show as one line whose title changes as the work moves on (its own words, or the tool at work: "Reading view.rs"), with the turn's time. Once done the line sums them up ("Read 2 files · Ran 1 command"), over the answer. Click it, at any moment, to see every step and note. Failed steps, pictures, panels and long answers always stay in view.
 
