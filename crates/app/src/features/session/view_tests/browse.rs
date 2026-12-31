@@ -39,7 +39,7 @@ fn alt_v_browses_the_transcript_while_the_reply_streams(cx: &mut TestAppContext)
                 "type": "text_start", "contentIndex": 0
             }}),
             json!({"type": "message_update", "assistantMessageEvent": {
-                "type": "text_delta", "contentIndex": 0, "delta": "new output\n".repeat(30)
+                "type": "text_delta", "contentIndex": 0, "delta": "new output\n\n".repeat(300)
             }}),
         ];
         view.handle_batch(events.into_iter().map(Incoming::Event), window, cx);
@@ -48,6 +48,14 @@ fn alt_v_browses_the_transcript_while_the_reply_streams(cx: &mut TestAppContext)
     assert_eq!(position(), earlier, "output must not pull the reader down");
     cx.simulate_keystrokes("j");
     assert!(position() > earlier, "j must scroll toward newer messages");
+
+    cx.simulate_keystrokes("shift-g pageup");
+    cx.run_until_parked();
+    let middle = position();
+    assert_eq!(middle.0, 101, "the streaming reply follows 100 prompts");
+    assert!(middle.1 > px(0.));
+    cx.simulate_keystrokes("g g");
+    assert_eq!(position(), (middle.0, px(0.)));
 }
 
 #[gpui::test]
