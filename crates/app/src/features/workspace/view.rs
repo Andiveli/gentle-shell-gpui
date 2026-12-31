@@ -1025,15 +1025,22 @@ impl Workspace {
         &self,
         tab: &Tab,
         id: PaneId,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(pane) = self.panes.get(&id) else {
             return div().into_any_element();
         };
         let tiled = tab.state.len() > 1;
-        // Pane mode's selection on a card takes the highlight.
-        let focused = tiled && tab.focused() == Some(id) && self.pane_mode_card(cx).is_none();
+        // Browse mode lights the existing pane edge, never a second inner arc.
+        // Pane mode's selection on a card still takes the highlight.
+        let focused = tab.focused() == Some(id)
+            && self.pane_mode_card(cx).is_none()
+            && (tiled
+                || pane
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.read(cx).browse_focused(window)));
         let title = pane.title.clone();
         let body = div()
             .id(("pane", id))

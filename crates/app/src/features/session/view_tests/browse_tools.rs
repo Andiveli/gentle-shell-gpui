@@ -133,3 +133,143 @@ fn link_hint_opens_only_the_chosen_destination(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("a");
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/guide"));
 }
+
+#[gpui::test]
+fn hints_reach_the_visible_link_in_a_tall_segmented_answer(cx: &mut TestAppContext) {
+    let text = format!(
+        "[Guide](https://example.com/guide)\n\n```rust\nlet x = 1;\n```\n\n{}",
+        "More explanation.\n\n".repeat(100)
+    );
+    let reply = json!({"role": "assistant", "content": [{"type": "text", "text": text}]});
+    let (view, cx) = reader(cx, &[reply]);
+    cx.update(|_, cx| {
+        crate::features::browser::external::set_test_agent_pages(
+            gentle_core::web_browsers::AgentPages::Browser,
+            cx,
+        );
+    });
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    let answer = cx.debug_bounds("answer-0-0").expect("answer is drawn");
+    let viewport = view.read_with(cx, |view, _| view.list.state().viewport_bounds());
+    assert!(answer.top() >= viewport.top() && answer.top() < viewport.bottom());
+    assert!(answer.bottom() > viewport.bottom());
+    cx.simulate_keystrokes("f");
+    assert_eq!(cx.opened_url(), None);
+    cx.simulate_keystrokes("a");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/guide"));
+}
+
+#[gpui::test]
+fn hints_place_the_letter_over_the_link_in_a_short_answer(cx: &mut TestAppContext) {
+    let reply = json!({"role": "assistant", "content": [{
+        "type": "text", "text": "[Guide](https://example.com/guide)"
+    }]});
+    let (_view, cx) = reader(cx, &[reply]);
+    assert!(!drawn(cx, "browse-hint-a"));
+    let answer = cx.debug_bounds("answer-0-0").expect("answer is drawn");
+    cx.simulate_keystrokes("f");
+    cx.run_until_parked();
+    let badge = cx.debug_bounds("browse-hint-a").expect("link has a badge");
+    // The only link starts at the left edge of this single-line answer.
+    assert!(badge.bottom() > answer.top() && badge.top() < answer.bottom());
+    assert!(badge.right() > answer.left() && badge.left() < answer.left() + px(48.));
+    cx.simulate_keystrokes("escape");
+    assert!(!drawn(cx, "browse-hint-a"));
+    assert_eq!(cx.opened_url(), None);
+}
+
+#[gpui::test]
+fn f_again_cancels_the_badges_without_activating_or_leaving_browse(cx: &mut TestAppContext) {
+    let (view, cx) = super::browse::draft_pane(cx);
+    let draft = composer_text(&view, cx);
+    let images = image_keys(&view, cx);
+    cx.update(|_, cx| {
+        crate::features::browser::external::set_test_agent_pages(
+            gentle_core::web_browsers::AgentPages::Browser,
+            cx,
+        );
+    });
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("unchanged".into()));
+    cx.simulate_keystrokes("alt-v home f");
+    assert!(drawn(cx, "browse-hint-a"));
+    assert!(drawn(cx, "browse-hint-b"));
+    // Holding f is not a second deliberate press.
+    cx.simulate_keystrokes("f");
+    assert!(drawn(cx, "browse-hints"));
+    cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("f").unwrap(),
+    });
+    cx.simulate_keystrokes("f");
+    assert!(!drawn(cx, "browse-hints"));
+    assert!(!drawn(cx, "browse-hint-a"));
+    assert!(!drawn(cx, "browse-hint-b"));
+    assert!(drawn(cx, "browse-chat-frame"));
+    // Neither of the old labels should still be armed.
+    cx.simulate_keystrokes("a b");
+    assert_eq!(cx.opened_url(), None);
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("unchanged"));
+    assert_eq!(composer_text(&view, cx), draft);
+    assert_eq!(image_keys(&view, cx), images);
+}
+
+#[gpui::test]
+fn hints_paint_over_the_link_and_copy_button_with_a_multiline_draft(cx: &mut TestAppContext) {
+    let (view, cx) = super::browse::draft_pane(cx);
+    let draft = composer_text(&view, cx);
+    let images = image_keys(&view, cx);
+    cx.update(|_, cx| {
+        crate::features::browser::external::set_test_agent_pages(
+            gentle_core::web_browsers::AgentPages::Browser,
+            cx,
+        );
+    });
+    cx.simulate_keystrokes("alt-v home");
+    let answer = bounds(cx, "answer-0-0");
+    let copy = bounds(cx, "copy-code");
+    let viewport = view.read_with(cx, |view, _| view.list.state().viewport_bounds());
+    assert!(answer.bottom() > viewport.bottom());
+    assert!(viewport.contains(&copy.center()));
+
+    // A selector alone can survive a clipped overlay. Check that the scene
+    // also gained the two contrasting badge backgrounds, not just layout.
+    let backings = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let fill: gpui_kit::Background = crate::shared::ui::fg().into();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == fill)
+                .count()
+        })
+    };
+    let before = backings(cx);
+    cx.simulate_keystrokes("f");
+    let link_badge = bounds(cx, "browse-hint-a");
+    let copy_badge = bounds(cx, "browse-hint-b");
+    for badge in [link_badge, copy_badge] {
+        assert!(badge.size.width > px(0.) && badge.size.height > px(0.));
+        assert!(badge.top() >= viewport.top() && badge.bottom() <= viewport.bottom());
+        assert!(badge.left() >= viewport.left() && badge.right() <= viewport.right());
+    }
+    // Guide is the first word of the first line, above the fenced block.
+    assert!(link_badge.center().x >= answer.left());
+    assert!(link_badge.center().x < answer.left() + px(48.));
+    assert!(link_badge.center().y >= answer.top());
+    assert!(link_badge.center().y < answer.top() + px(24.));
+    assert!(copy.contains(&copy_badge.center()));
+    assert!(backings(cx) >= before + 2, "both badges must be painted");
+    assert_eq!(cx.opened_url(), None);
+    cx.simulate_keystrokes("b");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("let x = 1;"));
+    assert_eq!(cx.opened_url(), None);
+    cx.simulate_keystrokes("f a");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/guide"));
+    cx.simulate_keystrokes("escape");
+    assert!(!drawn(cx, "browse-mode"));
+    assert_eq!(composer_text(&view, cx), draft);
+    assert_eq!(image_keys(&view, cx), images);
+}

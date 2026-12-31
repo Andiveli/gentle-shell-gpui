@@ -86,6 +86,7 @@ impl SessionView {
     }
 
     fn start_glide(&mut self, target: Target, cx: &mut Context<Self>) {
+        self.cancel_reply_jump();
         self.live.glide = Some(Glide {
             target,
             started: Instant::now(),
@@ -96,6 +97,7 @@ impl SessionView {
     /// A wheel or trackpad scroll: it takes over from a glide, and the thumb
     /// shows until shortly after the last one.
     pub(super) fn on_user_scroll(&mut self, cx: &mut Context<Self>) {
+        self.cancel_reply_jump();
         if let Some(browse) = &mut self.browse {
             browse.cancel_hints();
         }
@@ -194,6 +196,7 @@ impl SessionView {
 
     /// The thumb was grabbed at `mouse_y`.
     fn start_rail_drag(&mut self, mouse_y: f32, thumb_top: f32, cx: &mut Context<Self>) {
+        self.cancel_reply_jump();
         self.live.glide = None;
         self.live.rail_hide = None;
         self.live.rail_scrolling = true;

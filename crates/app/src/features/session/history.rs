@@ -203,6 +203,7 @@ enum Fetch {
 pub(super) struct History {
     epoch: u64,
     refreshing: bool,
+    loading: Option<Side>,
     refresh_on_return: bool,
     changed_during_refresh: bool,
     stale_generations: HashSet<String>,
@@ -287,6 +288,7 @@ impl History {
 
     pub(super) fn invalidate(&mut self) -> u64 {
         self.refreshing = false;
+        self.loading = None;
         self.epoch = self.epoch.wrapping_add(1);
         self.status = None;
         self.retry = None;
@@ -649,6 +651,36 @@ impl SessionView {
         }
     }
 
+    /// Use the wheel's retry and in-flight guards. Repeated gg may join an
+    /// older page already on its way, never a refresh or a newer page.
+    pub(super) fn request_previous_reply(&mut self, cx: &mut Context<Self>) {
+        self.history_scroll(true, false, cx);
+        self.join_page(Side::Before);
+    }
+
+    /// A detached projection has its own bottom. Follow the host's actual
+    /// forward cursors until project() has restored the live suffix. Only an
+    /// older edge request conflicts with this jump; never retire a checkpoint.
+    pub(super) fn request_live_end(&mut self, cx: &mut Context<Self>) {
+        if self.history.loading == Some(Side::Before) {
+            self.history.invalidate();
+        }
+        if self.history.is_detached() {
+            self.history_scroll(false, true, cx);
+            self.join_page(Side::After);
+        } else {
+            self.list.scroll_to_end();
+        }
+    }
+
+    fn join_page(&mut self, side: Side) {
+        if self.history.loading == Some(side)
+            && let Some(browse) = &mut self.browse
+        {
+            browse.jump_epoch = Some(self.history.epoch);
+        }
+    }
+
     pub(super) fn history_scroll(&mut self, top: bool, bottom: bool, cx: &mut Context<Self>) {
         let failed = self.history.retry.as_ref().map(|(side, _)| *side);
         if self.history.refreshing
@@ -691,12 +723,15 @@ impl SessionView {
         } else {
             self.history.invalidate()
         };
+        self.history.loading = Some(side);
         self.history.status = Some(language::text(cx, "session.history.loading").into());
         cx.notify();
         self.request(command, cx, move |this, result, cx| {
             if !this.history.current(epoch) {
                 return;
             }
+            this.history.loading = None;
+            let jump = this.browse.as_mut().and_then(|b| b.jump_epoch.take()) == Some(epoch);
             this.history.status = None;
             let page = result
                 .ok()
@@ -739,11 +774,21 @@ impl SessionView {
                     0
                 };
                 this.fetch_history(side, Fetch::Chunk(page, offset), cx);
+                if jump {
+                    this.join_page(side);
+                }
                 return;
             }
             this.history_capture_anchor();
             let delta = this.history.project(side, page, &mut this.transcript);
             this.history_restore_anchor(delta, cx);
+            if jump {
+                match side {
+                    Side::Before if delta > 0 => this.rewind_prepend(delta as usize),
+                    Side::After => this.request_live_end(cx),
+                    _ => {}
+                }
+            }
             if this.history.refresh_on_return
                 && this.history.detached.is_none()
                 && !this.transcript.running

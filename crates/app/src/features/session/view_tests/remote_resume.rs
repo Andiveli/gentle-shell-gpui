@@ -841,6 +841,188 @@ fn five_answers() -> impl Fn(&Value) -> Vec<Value> {
     }
 }
 
+fn browse_history(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext, Played) {
+    let (view, cx) = remote_tab(cx);
+    let mut played = Played::attach(&view, cx);
+    let pages = five_answers();
+    let answer = |message: &Value| {
+        let mut replies = pages(message);
+        if message["type"] == "attach" {
+            replies[0]["messages"][0]["content"][0]["text"] = json!("Latest reply.\n\n".repeat(100));
+        }
+        replies
+    };
+    played.play(&view, cx, &answer, |cx| probed(&view, cx));
+    view.update_in(cx, |v, window, cx| v.focus_composer(window, cx));
+    cx.run_until_parked();
+    (view, cx, played)
+}
+
+#[gpui::test]
+fn browse_gg_loads_one_older_page_and_rewinds_without_k(cx: &mut TestAppContext) {
+    let (view, cx, mut played) = browse_history(cx);
+    let answer = five_answers();
+    cx.simulate_keystrokes("alt-v home");
+    assert!(view.read_with(cx, |v, _| v.browse.is_some()));
+    cx.simulate_keystrokes("g g g g");
+    assert!(view.read_with(cx, |v, _| v.history_status().is_some()), "gg must request history");
+    played.play(&view, cx, &answer, |cx| {
+        view.read_with(cx, |v, _| v.history_status().is_none())
+    });
+    let requests = played.sent.iter().filter(|m| m["command"]["type"] == "get_history_page");
+    assert_eq!(requests.count(), 1);
+    let top = view.read_with(cx, |v, _| v.list.state().logical_scroll_top());
+    assert_eq!(top.item_ix, 1, "jump to the newly loaded older reply");
+    assert_eq!(top.offset_in_item, gpui_kit::px(0.));
+}
+
+#[gpui::test]
+fn scrolling_after_gg_keeps_the_readers_anchor_when_the_page_arrives(cx: &mut TestAppContext) {
+    let (view, cx, mut played) = browse_history(cx);
+    let answer = five_answers();
+    cx.simulate_keystrokes("alt-v home g g");
+    assert!(view.read_with(cx, |v, _| v.history_status().is_some()));
+    cx.simulate_keystrokes("j j");
+    let state = view.read_with(cx, |v, _| v.list.state());
+    let anchor = state.logical_scroll_top();
+    assert_eq!(anchor.item_ix, 1);
+    assert!(anchor.offset_in_item > gpui_kit::px(0.));
+    played.play(&view, cx, &answer, |cx| {
+        view.read_with(cx, |v, _| v.history_status().is_none())
+    });
+    let top = state.logical_scroll_top();
+    assert_eq!(top.item_ix, anchor.item_ix + 1);
+    assert_eq!(top.offset_in_item, anchor.offset_in_item);
+}
+
+#[gpui::test]
+fn browse_gg_prefetches_without_skipping_the_reply_it_landed_on(cx: &mut TestAppContext) {
+    let (view, cx, mut played) = browse_history(cx);
+    let answer = five_answers();
+    let state = view.read_with(cx, |v, _| v.list.state());
+    cx.simulate_keystrokes("alt-v pageup");
+    let middle = state.logical_scroll_top();
+    assert_eq!(middle.item_ix, 1);
+    assert!(middle.offset_in_item > gpui_kit::px(0.));
+
+    cx.simulate_keystrokes("g g");
+    let landed = state.logical_scroll_top();
+    assert_eq!(landed.item_ix, 1);
+    assert_eq!(landed.offset_in_item, gpui_kit::px(0.));
+    let y = state.bounds_for_item(1).unwrap().top();
+    assert!(
+        view.read_with(cx, |v, _| v.history_status().is_some()),
+        "landing on the oldest reply should prefetch the preceding page"
+    );
+    played.play(&view, cx, &answer, |cx| {
+        view.read_with(cx, |v, _| v.history_status().is_none())
+    });
+    let retained = state.logical_scroll_top();
+    assert_eq!(retained.item_ix, 2, "keep reading the reply we just reached");
+    assert_eq!(retained.offset_in_item, landed.offset_in_item);
+    assert_eq!(state.bounds_for_item(2).unwrap().top(), y);
+    assert_eq!(
+        played
+            .sent
+            .iter()
+            .filter(|m| m["command"]["type"] == "get_history_page")
+            .count(),
+        1
+    );
+    cx.simulate_keystrokes("g g");
+    let older = state.logical_scroll_top();
+    assert_eq!(older.item_ix, 1, "only the next gg selects the older reply");
+    assert_eq!(older.offset_in_item, gpui_kit::px(0.));
+}
+
+/// Follow the host's actual page links and make the newest answer tall enough
+/// to distinguish reaching its start from reaching the live bottom.
+fn browse_tail(cx: &mut TestAppContext, late_before: bool) {
+    let (view, cx) = remote_tab(cx);
+    let mut played = Played::attach(&view, cx);
+    let pages = five_answers();
+    let answer = |message: &Value| {
+        let mut replies = pages(message);
+        let page = if message["type"] == "attach" {
+            &mut replies[0]
+        } else if message["command"]["type"] == "get_history_page" {
+            &mut replies[0]["record"]["data"]
+        } else {
+            return replies;
+        };
+        if page["historyPage"]["after"].is_null() {
+            page["messages"][0]["content"][0]["text"] = json!("Latest reply.\n\n".repeat(100));
+        }
+        replies
+    };
+    played.play(&view, cx, &answer, |cx| probed(&view, cx));
+    view.update_in(cx, |v, window, cx| v.focus_composer(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-v");
+    let idle = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.history_status().is_none());
+    // A three-page projection: three prepends evict the newest answer;
+    // four leave two pages to traverse on the way back to the live tail.
+    let prepends = if late_before { 3 } else { 4 };
+    for _ in 0..prepends {
+        cx.simulate_keystrokes("home k");
+        assert!(!idle(cx));
+        played.play(&view, cx, &answer, idle);
+    }
+    assert!(view.read_with(cx, |v, _| v.history.is_detached()));
+    let held = RefCell::new(Vec::new());
+    if late_before {
+        cx.simulate_keystrokes("home k");
+        assert!(!idle(cx));
+        let hold = |message: &Value| {
+            let replies = answer(message);
+            if message["command"]["type"] == "get_history_page" {
+                held.borrow_mut().extend(replies);
+                Vec::new()
+            } else {
+                replies
+            }
+        };
+        played.play(&view, cx, &hold, |_| !held.borrow().is_empty());
+    }
+
+    let state = view.read_with(cx, |v, _| v.list.state());
+    let assert_tail = |cx: &mut VisualTestContext| {
+        assert!(
+            view.read_with(cx, |v, _| !v.history.is_detached()),
+            "one G should return to the newest page"
+        );
+        assert!(state.is_following_tail());
+        let row = view.read_with(cx, |v, _| v.transcript.items.len());
+        let latest = state.bounds_for_item(row).expect("the latest reply is laid out");
+        let viewport = state.viewport_bounds();
+        assert!(latest.top() < viewport.top());
+        assert!(latest.bottom() > viewport.top() && latest.bottom() <= viewport.bottom());
+    };
+    cx.simulate_keystrokes("shift-g");
+    played.play(&view, cx, &answer, idle);
+    assert_tail(cx);
+    if late_before {
+        let top = state.logical_scroll_top();
+        for reply in held.into_inner() {
+            played.session.deliver(&reply);
+        }
+        played.play(&view, cx, &answer, idle);
+        assert_tail(cx);
+        assert_eq!(state.logical_scroll_top().item_ix, top.item_ix);
+        assert_eq!(state.logical_scroll_top().offset_in_item, top.offset_in_item);
+    }
+}
+
+#[gpui::test]
+fn browse_g_reaches_the_live_end_across_multiple_pages(cx: &mut TestAppContext) {
+    browse_tail(cx, false);
+}
+
+#[gpui::test]
+fn browse_g_ignores_a_late_older_page_after_returning_to_the_tail(cx: &mut TestAppContext) {
+    browse_tail(cx, true);
+}
+
 /// Scrolled up until the newest page is let go, the session still said what it
 /// last said, and not what the older pages on screen have.
 #[gpui::test]

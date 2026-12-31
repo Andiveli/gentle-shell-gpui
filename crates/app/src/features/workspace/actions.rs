@@ -1305,6 +1305,26 @@ mod tests {
         (workspace, cx)
     }
 
+    #[gpui_kit::test]
+    fn browse_highlights_the_existing_single_pane_edge(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = agent_workspace(cx);
+        cx.update(|window, cx| {
+            let session = workspace.read(cx).active_session().unwrap();
+            session.update(cx, |session, cx| session.enable_test_composer(cx));
+            workspace.update(cx, |ws, cx| ws.focus_active(window, cx));
+        });
+        draw(&mut cx);
+        let pane = cx.debug_bounds("workspace-sibling-pane").unwrap();
+        cx.simulate_keystrokes("alt-v");
+        draw(&mut cx);
+        assert!(cx.debug_bounds("browse-mode").is_some());
+        assert_eq!(cx.debug_bounds("workspace-focused-pane"), Some(pane));
+        cx.simulate_keystrokes("escape");
+        draw(&mut cx);
+        assert!(cx.debug_bounds("browse-mode").is_none());
+        assert_eq!(cx.debug_bounds("workspace-sibling-pane"), Some(pane));
+    }
+
     /// The agent's Esc marks: (held, closed something over it).
     fn escape_marks(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, bool) {
         cx.update(|_, cx| {

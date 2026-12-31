@@ -369,7 +369,7 @@ impl Workspace {
                     });
                 }
             }
-            SessionEvent::AgentsPanelChanged => cx.notify(),
+            SessionEvent::AgentsPanelChanged | SessionEvent::BrowseFocusChanged => cx.notify(),
             // For the Command center, which listens to the one it borrowed.
             SessionEvent::Dictated(_) => {}
             SessionEvent::OpenAgentActivity(helper) => {
