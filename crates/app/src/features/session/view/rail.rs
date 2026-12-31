@@ -98,6 +98,7 @@ impl SessionView {
     /// shows until shortly after the last one.
     pub(super) fn on_user_scroll(&mut self, cx: &mut Context<Self>) {
         self.cancel_reply_jump();
+        self.clear_reader_cursor(cx);
         if let Some(browse) = &mut self.browse {
             browse.cancel_hints();
         }

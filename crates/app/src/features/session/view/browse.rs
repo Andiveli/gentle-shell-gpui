@@ -8,6 +8,7 @@ use crate::features::session::Abort;
 #[derive(Default)]
 pub(in crate::features::session) struct Browse {
     pub(super) pending_g: bool,
+    pub(super) reader: super::reader::Reader,
     pub(super) hints: Option<Hints>,
     pub(in crate::features::session) hint_key_down: bool,
     // Only the history request joined by gg or G may override its anchor.
@@ -20,7 +21,8 @@ impl SessionView {
     }
 
     pub(in crate::features::session) fn clear_browse(&mut self, cx: &mut Context<Self>) {
-        if self.browse.take().is_some() {
+        if let Some(mut browse) = self.browse.take() {
+            browse.reader.invalidate(0, cx);
             self.remeasure_live_reply();
             cx.emit(crate::features::session::SessionEvent::BrowseFocusChanged);
         }
@@ -140,6 +142,14 @@ impl SessionView {
             && let Some(browse) = &mut self.browse
         {
             browse.hint_key_down = false;
+        }
+        if !m.platform
+            && !m.alt
+            && !m.control
+            && key.key != "escape"
+            && self.reader_key(key, window, cx)
+        {
+            return true;
         }
         if !m.modified() && !m.shift && key.key != "escape" && self.hint_key(key, window, cx) {
             return true;

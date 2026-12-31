@@ -1494,7 +1494,9 @@ impl SessionView {
             if held {
                 return;
             }
-            if self.browse.as_mut().is_some_and(view::Browse::cancel_hints) {
+            if self.browse.as_mut().is_some_and(view::Browse::cancel_hints)
+                || self.cancel_reader(cx)
+            {
                 cx.notify();
             } else {
                 self.leave_browse(window, cx);

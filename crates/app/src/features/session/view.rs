@@ -47,6 +47,7 @@ mod permissions;
 mod plan_limits;
 mod profile_picker;
 mod rail;
+mod reader;
 mod review;
 mod session_details;
 mod slash_menu;
@@ -54,6 +55,7 @@ mod todo_board;
 mod todo_island;
 pub(super) mod todo_styles;
 mod transcript_list;
+mod vertical;
 mod voice;
 pub(crate) use voice::voice_confirm_card;
 
@@ -306,6 +308,9 @@ impl SessionView {
         if let Some(dirty) = dirty {
             if let Some(browse) = &mut self.browse {
                 browse.cancel_hints();
+                browse
+                    .reader
+                    .invalidate(if dirty.reset { 0 } else { dirty.from }, cx);
             }
             if dirty.reset {
                 self.segment_plans.get_mut().clear();
@@ -496,6 +501,37 @@ impl SessionView {
         cx.notify();
     }
 
+    // Search and rendering must agree on the exact TextViews and their
+    // sources, including the shortened source of a folded code card.
+    fn markdown_segments(
+        &self,
+        key: (usize, usize),
+        text: &str,
+    ) -> Option<Vec<gentle_core::markdown::MarkdownSegment>> {
+        use gentle_core::markdown::{MarkdownPlan, SegmentKind, segment_source};
+
+        if has_mermaid(text) {
+            return None;
+        }
+        let mut plans = self.segment_plans.borrow_mut();
+        let plan = plans.entry(key).or_insert_with(|| {
+            #[cfg(test)]
+            SEGMENT_PLANS.with(|count| count.set(count.get() + 1));
+            (text.to_owned(), segment_source(text))
+        });
+        if plan.0 != text {
+            #[cfg(test)]
+            SEGMENT_PLANS.with(|count| count.set(count.get() + 1));
+            *plan = (text.to_owned(), segment_source(text));
+        }
+        match &plan.1 {
+            MarkdownPlan::Segmented(parts) if parts.iter().any(|s| s.kind == SegmentKind::Code) => {
+                Some(parts.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// A Markdown block of the conversation: its drawn Mermaid diagrams as
     /// images, code spans naming a file as paths ([`paths`]), and under it
     /// the renderer's banner while diagrams can't be drawn (`id` names the
@@ -515,24 +551,7 @@ impl SessionView {
         } else {
             0
         };
-        // Mermaid's displayed text can differ from its source. Keep the whole
-        // native view in that case rather than applying source offsets to it.
-        let plan = if has_mermaid(text) {
-            gentle_core::markdown::MarkdownPlan::Native
-        } else {
-            let mut plans = self.segment_plans.borrow_mut();
-            let entry = plans.entry(segment_key).or_insert_with(|| {
-                #[cfg(test)]
-                SEGMENT_PLANS.with(|count| count.set(count.get() + 1));
-                (text.to_owned(), gentle_core::markdown::segment_source(text))
-            });
-            if entry.0 != text {
-                #[cfg(test)]
-                SEGMENT_PLANS.with(|count| count.set(count.get() + 1));
-                *entry = (text.to_owned(), gentle_core::markdown::segment_source(text));
-            }
-            entry.1.clone()
-        };
+        let plan = self.markdown_segments(segment_key, text);
         // A remote answer names the host's paths, never this computer's.
         let session = cx.entity().downgrade();
         let local_paths = |view: TextView| {
@@ -553,40 +572,19 @@ impl SessionView {
             );
         let mut column = v_flex().gap_2();
         match plan {
-            gentle_core::markdown::MarkdownPlan::Segmented(segments)
-                if segments
-                    .iter()
-                    .any(|s| s.kind == gentle_core::markdown::SegmentKind::Code) =>
-            {
+            Some(segments) => {
                 for segment in segments {
                     let code = segment.kind == gentle_core::markdown::SegmentKind::Code;
                     let key = (segment_key.0, segment_key.1, segment.range.start);
-                    let block = if code {
-                        use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
-                        parse_markdown(&text[segment.range.clone()], Arc::default())
-                            .ok()
-                            .and_then(|nodes| {
-                                nodes.into_iter().find_map(|node| match node {
-                                    BlockNode::CodeBlock(block) => Some(block),
-                                    _ => None,
-                                })
-                            })
-                    } else {
-                        None
-                    };
                     let open = self.expanded_code.contains(&key);
-                    let preview = block
-                        .as_ref()
-                        .and_then(|block| code_preview(&block.code(), block.lang().as_deref()));
-                    let source = if !open {
-                        preview.as_ref().map(|(source, _)| source.clone())
-                    } else {
-                        None
-                    }
-                    .unwrap_or_else(|| text[segment.range.clone()].to_string());
+                    let SegmentSource {
+                        block,
+                        preview,
+                        source,
+                    } = segment_source(&text[segment.range.clone()], code, open);
                     let diagrams = diagrams.clone();
-                    let view = if answer && !code {
-                        self.hint_layout.prose(key, &source, cx)
+                    let view = if answer {
+                        TextView::new(&self.hint_layout.segment(key, &source, cx))
                     } else {
                         TextView::markdown(
                             SharedString::from(format!(
@@ -726,6 +724,8 @@ impl SessionView {
                                                         )
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
+                                                                this.clear_reader_cursor(cx);
+                                                                this.hint_layout.forget(key);
                                                                 if !this.expanded_code.remove(&key)
                                                                 {
                                                                     this.expanded_code.insert(key);
@@ -762,7 +762,7 @@ impl SessionView {
                     };
                 }
             }
-            _ => {
+            None => {
                 let buttons = self.hint_layout.buttons.clone();
                 column = column.child(
                     prose(cx.entity().downgrade(), state)
@@ -1071,6 +1071,7 @@ impl SessionView {
     }
 
     fn toggle(&mut self, key: usize, cx: &mut Context<Self>) {
+        self.clear_reader_cursor(cx);
         if !self.expanded.remove(&key) {
             self.expanded.insert(key);
         }
@@ -1089,6 +1090,7 @@ impl SessionView {
 
     /// Fold or unfold the run of steps that starts at `start`.
     fn toggle_group(&mut self, start: usize, cx: &mut Context<Self>) {
+        self.clear_reader_cursor(cx);
         let key = group_key(start);
         if !self.expanded.remove(&key) {
             self.expanded.insert(key);
@@ -1470,6 +1472,21 @@ impl SessionView {
 
     // ── Transcript ─────────────────────────────────────────────────────────
 
+    fn prepared_user(&self, ix: usize, item: &Item) -> Option<&BubbleText> {
+        let Item::User { text, images } = item else {
+            return None;
+        };
+        if let Some(skill) = self.live.confirmed(ix, item) {
+            return Some(&skill.bubble);
+        }
+        let Prepared::Bubble(cell) = self.list.prepared(ix)? else {
+            return None;
+        };
+        Some(cell.get_or_init(|| {
+            BubbleText::new(gentle_core::attachments::mixed_attachment_text(text, images.len()))
+        }))
+    }
+
     fn render_item(
         &self,
         ix: usize,
@@ -1481,15 +1498,9 @@ impl SessionView {
             Item::User { text, images } => {
                 let images: Vec<_> = images.iter().map(|i| self.image_cache.get(i)).collect();
                 let computed;
-                let shown = match (self.live.confirmed(ix, item), self.list.prepared(ix)) {
-                    (Some(skill), _) => &skill.bubble,
-                    (_, Some(Prepared::Bubble(cell))) => cell.get_or_init(|| {
-                        BubbleText::new(gentle_core::attachments::mixed_attachment_text(
-                            text,
-                            images.len(),
-                        ))
-                    }),
-                    _ => {
+                let shown = match self.prepared_user(ix, item) {
+                    Some(shown) => shown,
+                    None => {
                         computed = BubbleText::new(
                             gentle_core::attachments::mixed_attachment_text(text, images.len()),
                         );
@@ -1498,6 +1509,9 @@ impl SessionView {
                 };
                 let key = fold_key(ix, 0, OUTPUT);
                 let open = self.expanded.contains(&key);
+                if self.browse.is_some() {
+                    shown.reader_state(open, cx);
+                }
                 let toggle = self.bubble_toggle(shown, key, open, cx);
                 let skill = self.skill_row(ix, shown, cx);
                 let bubble =
@@ -3175,6 +3189,7 @@ impl Render for SessionView {
                         .children(self.render_jump_down(cx))
                         .child(self.hint_layout.measure_overlay())
                         .children(self.render_hints(cx))
+                        .children(self.render_reader(cx))
                         .children(self.render_close_hint(cx))
                         // The corner widget: dropped anywhere on the
                         // conversation, it goes to the nearest corner.
@@ -3444,6 +3459,7 @@ impl CodeLine {
 /// the same strings, which it recognizes without parsing again.
 pub(super) struct BubbleText {
     markdown: SharedString,
+    reader: [OnceCell<Entity<TextViewState>>; 2],
     /// The paths of the files the prompt attached, as the agent was told
     /// them: their block is out of `markdown` and they show as cards.
     files: Vec<SharedString>,
@@ -3490,10 +3506,17 @@ impl BubbleText {
         });
         Self {
             markdown: markdown.into(),
+            reader: Default::default(),
             files: files.into_iter().map(SharedString::from).collect(),
             folded,
             skill,
         }
+    }
+
+    fn reader_state(&self, open: bool, cx: &mut Context<SessionView>) -> &Entity<TextViewState> {
+        self.reader[usize::from(open)].get_or_init(|| {
+            cx.new(|cx| TextViewState::markdown(self.visible(open), cx).hit_testable(true))
+        })
     }
 
     /// The Markdown the bubble shows, `open` or not.
@@ -3985,7 +4008,12 @@ fn user_bubble(
                         .child(
                             // The answers' prose style; the bubble's own
                             // text size and color, inherited.
-                            TextView::markdown(("user-text", ix), markdown.clone())
+                            shown.reader[usize::from(open)]
+                                .get()
+                                .map(TextView::new)
+                                .unwrap_or_else(|| {
+                                    TextView::markdown(("user-text", ix), markdown.clone())
+                                })
                                 .selectable(true)
                                 .style(ui::prose_style())
                                 .list_style(ui::prose_list_style())
@@ -4281,6 +4309,39 @@ fn native_code_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div 
                 })
                 .test_support(),
         )
+}
+
+struct SegmentSource {
+    block: Option<gpui_kit::base::text::CodeBlock>,
+    preview: Option<(String, usize)>,
+    source: String,
+}
+
+fn segment_source(source: &str, code: bool, open: bool) -> SegmentSource {
+    use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
+
+    let block = if code {
+        parse_markdown(source, Arc::default()).ok().and_then(|nodes| {
+            nodes.into_iter().find_map(|node| match node {
+                BlockNode::CodeBlock(block) => Some(block),
+                _ => None,
+            })
+        })
+    } else {
+        None
+    };
+    let preview = block
+        .as_ref()
+        .and_then(|block| code_preview(&block.code(), block.lang().as_deref()));
+    let shown = match &preview {
+        Some((short, _)) if !open => short.clone(),
+        _ => source.to_owned(),
+    };
+    SegmentSource {
+        block,
+        preview,
+        source: shown,
+    }
 }
 
 /// A display-only Markdown block with the first twelve logical code lines and

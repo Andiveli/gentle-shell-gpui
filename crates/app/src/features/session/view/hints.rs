@@ -12,7 +12,7 @@ use gpui_kit::base::text::{
     editor_host::parse_markdown,
     markdown_ast::Node,
 };
-use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::text::TextViewState;
 use gpui_kit::*;
 
 use super::{Block, Browse, GroupRow, Item, SessionView, assistant_visible, language, links, ui};
@@ -52,17 +52,24 @@ impl HintLayout {
 
     // TextView::markdown owns an anonymous state. Keep the actual state we
     // paint so an offset is always local to the correct segment.
-    pub(super) fn prose(
+    pub(super) fn segment(
         &self,
         key: SegmentKey,
         source: &str,
         cx: &mut Context<SessionView>,
-    ) -> TextView {
+    ) -> Entity<TextViewState> {
         let mut segments = self.segments.borrow_mut();
         let state = segments
             .entry(key)
             .or_insert_with(|| cx.new(|cx| TextViewState::markdown(source, cx).hit_testable(true)));
-        TextView::new(state)
+        if !state.read(cx).is_parsing() && state.read(cx).rendered_text().source() != source {
+            state.update(cx, |state, cx| state.set_text(source, cx));
+        }
+        state.clone()
+    }
+
+    pub(super) fn forget(&mut self, key: SegmentKey) {
+        self.segments.get_mut().remove(&key);
     }
 
     // The list can have a left gutter. Its origin isn't the overlay's.
