@@ -2,12 +2,13 @@
 
 use gpui_kit::*;
 
-use super::{SessionView, language, ui};
+use super::{SessionView, hints::Hints, language, ui};
 use crate::features::session::Abort;
 
 #[derive(Default)]
 pub(in crate::features::session) struct Browse {
-    pending_g: bool,
+    pub(super) pending_g: bool,
+    pub(super) hints: Option<Hints>,
 }
 
 impl SessionView {
@@ -54,6 +55,9 @@ impl SessionView {
         }
         if !self.focus_handle.is_focused(window) || !self.extension.dialogs.is_empty() {
             return false;
+        }
+        if !m.modified() && !m.shift && key.key != "escape" && self.hint_key(key, window, cx) {
+            return true;
         }
         let Some(browse) = self.browse.as_mut() else {
             return false;

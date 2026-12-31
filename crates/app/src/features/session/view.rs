@@ -36,6 +36,7 @@ mod composer;
 mod dialogs;
 mod editor_keys;
 mod effort;
+mod hints;
 mod history_picker;
 mod links;
 mod live;
@@ -178,7 +179,7 @@ pub(super) fn ensure_markdown_block(
 ) {
     markdown.entry(key).or_insert_with(|| {
         (
-            cx.new(|cx| TextViewState::markdown(shown, cx)),
+            cx.new(|cx| TextViewState::markdown(shown, cx).hit_testable(true)),
             shown.len(),
             drawn,
         )
@@ -302,6 +303,9 @@ impl SessionView {
         let dirty = self.transcript.take_dirty();
         self.sync_last_said(dirty);
         if let Some(dirty) = dirty {
+            if let Some(browse) = &mut self.browse {
+                browse.cancel_hints();
+            }
             if dirty.reset {
                 self.segment_plans.get_mut().clear();
                 self.markdown.clear();
@@ -1940,21 +1944,44 @@ impl SessionView {
                     .icon(Icon::new(IconName::Copy))
                     .tooltip(language::text(cx, "session.view.copy_answer"))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let Some(Item::Assistant { blocks, .. }) = this.transcript.items.get(ix)
-                        else {
-                            return;
-                        };
-                        let text = blocks
-                            .iter()
-                            .filter_map(|b| match b {
-                                Block::Text(t) if !t.trim().is_empty() => Some(t.trim()),
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n\n");
-                        this.copy_text(text, cx);
+                        if let Some(text) = this.message_text(ix) {
+                            this.copy_text(text, cx);
+                        }
                     })),
             )
+    }
+
+    /// The same text for the Copy buttons and keyboard selection. Never expose
+    /// hidden thoughts, a skill expansion or the prompt's attachment metadata.
+    fn message_text(&self, ix: usize) -> Option<String> {
+        let item = self.transcript.items.get(ix)?;
+        match item {
+            Item::Assistant {
+                blocks,
+                streaming: false,
+                ..
+            } => Some(
+                blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        Block::Text(t) if !t.trim().is_empty() => Some(t.trim()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
+            Item::User { text, images } => {
+                let copied = match self.live.confirmed(ix, item) {
+                    Some(skill) => message_body(&skill.original),
+                    None => message_body(gentle_core::attachments::mixed_attachment_text(
+                        text,
+                        images.len(),
+                    )),
+                };
+                Some(copied.to_string())
+            }
+            _ => None,
+        }
     }
 
     /// Under a message you sent, shown on hover: copy its text.
@@ -1977,21 +2004,9 @@ impl SessionView {
                             .icon(Icon::new(IconName::Copy))
                             .tooltip(language::text(cx, "session.view.copy_message"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let Some(item @ Item::User { text, images }) =
-                                    this.transcript.items.get(ix)
-                                else {
-                                    return;
-                                };
-                                let copied = match this.live.confirmed(ix, item) {
-                                    Some(skill) => message_body(&skill.original),
-                                    None => message_body(
-                                        gentle_core::attachments::mixed_attachment_text(
-                                            text,
-                                            images.len(),
-                                        ),
-                                    ),
-                                };
-                                this.copy_text(copied.to_string(), cx);
+                                if let Some(text) = this.message_text(ix) {
+                                    this.copy_text(text, cx);
+                                }
                             })),
                     ),
             )
@@ -3098,6 +3113,7 @@ impl Render for SessionView {
                         })
                         .children(self.render_jump_down(cx))
                         .children(self.render_browse(cx))
+                        .children(self.render_hints(cx))
                         .children(self.render_close_hint(cx))
                         // The corner widget: dropped anywhere on the
                         // conversation, it goes to the nearest corner.
