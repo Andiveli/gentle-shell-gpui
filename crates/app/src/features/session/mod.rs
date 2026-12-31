@@ -1699,9 +1699,13 @@ impl SessionView {
         self.copy_text(text.to_string(), cx);
     }
 
-    /// A key came up: a Ctrl+C or Esc after it is a new press, not a key
-    /// repeat.
-    fn on_key_up(&mut self, _: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    /// A release distinguishes a fresh press from keyboard auto-repeat.
+    fn on_key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if event.keystroke.key == "f"
+            && let Some(browse) = &mut self.browse
+        {
+            browse.hint_key_down = false;
+        }
         self.live.interrupt_held = false;
         self.live.escape_down = false;
     }

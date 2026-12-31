@@ -9,7 +9,8 @@ use crate::features::session::Abort;
 pub(in crate::features::session) struct Browse {
     pub(super) pending_g: bool,
     pub(super) hints: Option<Hints>,
-    // Only the older request joined by this gg may override its anchor.
+    pub(in crate::features::session) hint_key_down: bool,
+    // Only the history request joined by gg or G may override its anchor.
     pub(in crate::features::session) jump_epoch: Option<u64>,
 }
 
@@ -34,7 +35,7 @@ impl SessionView {
 
     // Search loaded rows, not just the ones the virtual list has measured.
     // Inside a reply, rewind it; at its start, look strictly above it.
-    fn previous_reply_row(&self, top: ListOffset) -> usize {
+    fn previous_reply_row(&self, top: &ListOffset) -> usize {
         let end = top.item_ix + usize::from(top.offset_in_item > px(0.));
         (1..end)
             .rev()
@@ -70,7 +71,7 @@ impl SessionView {
             offset_in_item: px(0.),
         };
         self.list.state().scroll_to(ListOffset {
-            item_ix: self.previous_reply_row(before),
+            item_ix: self.previous_reply_row(&before),
             offset_in_item: px(0.),
         });
     }
@@ -124,6 +125,11 @@ impl SessionView {
         if !self.focus_handle.is_focused(window) || !self.extension.dialogs.is_empty() {
             return false;
         }
+        if key.key != "f"
+            && let Some(browse) = &mut self.browse
+        {
+            browse.hint_key_down = false;
+        }
         if !m.modified() && !m.shift && key.key != "escape" && self.hint_key(key, window, cx) {
             return true;
         }
@@ -152,14 +158,21 @@ impl SessionView {
                 return true;
             }
             (false, false, "g") => {
-                let row = self.previous_reply_row(state.logical_scroll_top());
+                let row = self.previous_reply_row(&state.logical_scroll_top());
                 self.on_user_scroll(cx);
-                state.scroll_to(ListOffset {
+                let target = ListOffset {
                     item_ix: row,
                     offset_in_item: px(0.),
-                });
+                };
+                let oldest = row > 0 && self.previous_reply_row(&target) == 0;
+                state.scroll_to(target);
                 if row == 0 {
+                    // No reply left to land on: cross the seam once.
                     self.request_previous_reply(cx);
+                } else if oldest {
+                    // We just reached the oldest reply. Fetch behind it, but
+                    // let ordinary anchor restoration keep this reply in view.
+                    self.history_scroll(true, false, cx);
                 }
                 cx.notify();
                 return true;
@@ -172,8 +185,10 @@ impl SessionView {
                 None
             }
             (false, true, "g") | (false, _, "G") | (false, false, "end") => {
-                self.list.scroll_to_end();
-                None
+                self.on_user_scroll(cx);
+                self.request_live_end(cx);
+                cx.notify();
+                return true;
             }
             (false, false, "j" | "down") => Some(line),
             (false, false, "k" | "up") => Some(-line),

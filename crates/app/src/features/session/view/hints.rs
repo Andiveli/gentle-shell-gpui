@@ -323,14 +323,17 @@ impl SessionView {
         };
         if key.key == "f" {
             browse.pending_g = false;
-            if browse.hints.is_none() {
+            if std::mem::replace(&mut browse.hint_key_down, true) {
+                return true;
+            }
+            if !browse.cancel_hints() {
                 self.live.glide = None;
                 let hints = self.collect_hints(cx);
                 if let Some(browse) = &mut self.browse {
                     browse.hints = Some(hints);
                 }
-                cx.notify();
             }
+            cx.notify();
             return true;
         }
         let Some(hints) = browse.hints.take() else {
