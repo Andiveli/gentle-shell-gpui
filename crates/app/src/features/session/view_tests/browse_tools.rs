@@ -180,6 +180,41 @@ fn hints_place_the_letter_over_the_link_in_a_short_answer(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn f_again_cancels_the_badges_without_activating_or_leaving_browse(cx: &mut TestAppContext) {
+    let (view, cx) = super::browse::draft_pane(cx);
+    let draft = composer_text(&view, cx);
+    let images = image_keys(&view, cx);
+    cx.update(|_, cx| {
+        crate::features::browser::external::set_test_agent_pages(
+            gentle_core::web_browsers::AgentPages::Browser,
+            cx,
+        );
+    });
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("unchanged".into()));
+    cx.simulate_keystrokes("alt-v home f");
+    assert!(drawn(cx, "browse-hint-a"));
+    assert!(drawn(cx, "browse-hint-b"));
+    // Holding f is not a second deliberate press.
+    cx.simulate_keystrokes("f");
+    assert!(drawn(cx, "browse-hints"));
+    cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("f").unwrap(),
+    });
+    cx.simulate_keystrokes("f");
+    assert!(!drawn(cx, "browse-hints"));
+    assert!(!drawn(cx, "browse-hint-a"));
+    assert!(!drawn(cx, "browse-hint-b"));
+    assert!(drawn(cx, "browse-chat-frame"));
+    // Neither of the old labels should still be armed.
+    cx.simulate_keystrokes("a b");
+    assert_eq!(cx.opened_url(), None);
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("unchanged"));
+    assert_eq!(composer_text(&view, cx), draft);
+    assert_eq!(image_keys(&view, cx), images);
+}
+
+#[gpui::test]
 fn hints_paint_over_the_link_and_copy_button_with_a_multiline_draft(cx: &mut TestAppContext) {
     let (view, cx) = super::browse::draft_pane(cx);
     let draft = composer_text(&view, cx);
