@@ -39,17 +39,24 @@ pub(super) fn on_link_click(
             let _ = view.update(cx, |this, cx| {
                 this.open_link_menu(url, position, window, cx)
             });
-        } else if event.standard_click() || event.is_middle_click() {
-            if !gentle_core::web_browsers::is_web_url(url) {
-                cx.open_url(url);
-            } else if external::agent_pages(cx).outside() {
-                external::open(url, cx);
-            } else {
-                let url = url.to_string();
-                let _ = view.update(cx, |_, cx| cx.emit(SessionEvent::OpenWeb(url)));
-            }
+        } else if (event.standard_click() || event.is_middle_click())
+            && let Some(open) = open_link(url, cx)
+        {
+            let _ = view.update(cx, |_, cx| cx.emit(open));
         }
     }
+}
+
+/// Follow the configured click policy. The session emits an in-app open.
+pub(super) fn open_link(url: &str, cx: &mut App) -> Option<SessionEvent> {
+    if !gentle_core::web_browsers::is_web_url(url) {
+        cx.open_url(url);
+    } else if external::agent_pages(cx).outside() {
+        external::open(url, cx);
+    } else {
+        return Some(SessionEvent::OpenWeb(url.to_owned()));
+    }
+    None
 }
 
 impl SessionView {

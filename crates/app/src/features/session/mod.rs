@@ -1478,7 +1478,14 @@ impl SessionView {
             self.answer_dialog(UiAnswer::Cancelled, window, cx);
             true
         } else if self.browse.is_some() && self.focus_handle.is_focused(window) {
-            self.leave_browse(window, cx);
+            if held {
+                return;
+            }
+            if self.browse.as_mut().is_some_and(view::Browse::cancel_hints) {
+                cx.notify();
+            } else {
+                self.leave_browse(window, cx);
+            }
             true
         } else if self.voice_escape(cx) {
             // A live recording closes before Esc would stop a turn.

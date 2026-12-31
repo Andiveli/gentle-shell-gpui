@@ -96,6 +96,9 @@ impl SessionView {
     /// A wheel or trackpad scroll: it takes over from a glide, and the thumb
     /// shows until shortly after the last one.
     pub(super) fn on_user_scroll(&mut self, cx: &mut Context<Self>) {
+        if let Some(browse) = &mut self.browse {
+            browse.cancel_hints();
+        }
         self.live.glide = None;
         self.live.rail_scrolling = true;
         self.live.rail_hide = Some(cx.spawn(async move |this, cx| {
