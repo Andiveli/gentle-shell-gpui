@@ -211,6 +211,42 @@ mod tests {
         });
     }
 
+    const TABLE: &str = "| Key | Name |\n| --- | --- |\n| A | Red |\n| B | Blue |\n\nFirst\n\nSecond";
+
+    #[gpui::test]
+    fn up_below_a_table_reaches_the_previous_line_without_scrolling(cx: &mut TestAppContext) {
+        let (view, cx) = painted(TABLE, cx);
+        view.read_with(cx, |view, cx| {
+            let state = view.markdown[&(0, 0)].0.read(cx);
+            let text = state.rendered_text();
+            let start = text.as_str().find("Second").unwrap();
+            let first = text.as_str().find("First").unwrap();
+            let moved = step(state, &view.list.state(), start, None, Up);
+            let Motion::Moved { offset, delta, .. } = moved else {
+                panic!("expected first line below table, got {moved:?}");
+            };
+            assert_eq!((offset, delta), (first, px(0.)));
+        });
+    }
+
+    #[gpui::test]
+    fn vertical_table_motion_preserves_the_column_in_both_directions(cx: &mut TestAppContext) {
+        let (view, cx) = painted(TABLE, cx);
+        view.read_with(cx, |view, cx| {
+            let state = view.markdown[&(0, 0)].0.read(cx);
+            let text = state.rendered_text();
+            let red = text.as_str().find("Red").unwrap();
+            let blue = text.as_str().find("Blue").unwrap();
+            for (from, dir, to) in [(red, Down, blue), (blue, Up, red)] {
+                let moved = step(state, &view.list.state(), from, None, dir);
+                let Motion::Moved { offset, delta, .. } = moved else {
+                    panic!("expected adjacent table row, got {moved:?}");
+                };
+                assert_eq!((offset, delta), (to, px(0.)));
+            }
+        });
+    }
+
     #[gpui::test]
     fn short_line_clamps_the_head_not_the_preferred_column(cx: &mut TestAppContext) {
         let (view, cx) = painted("**éab**\\\nx\\\n**éab**", cx);

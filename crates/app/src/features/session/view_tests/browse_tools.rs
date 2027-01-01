@@ -39,7 +39,7 @@ fn visual_yank_copies_the_selected_reply(cx: &mut TestAppContext) {
     let reply = json!({"role": "assistant", "content": [{"type": "text", "text": "the fix"}]});
     let (_view, cx) = reader(cx, &[reply]);
     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
-    cx.simulate_keystrokes("v l l l l l l y");
+    cx.simulate_keystrokes("v v l l l l l l y");
     let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(copied.as_deref(), Some("the fix"));
 }
@@ -53,11 +53,13 @@ fn assert_yank(cx: &mut VisualTestContext, keys: &str, expected: &str) {
 }
 
 #[gpui::test]
-fn visual_yank_includes_the_cursor_and_returns_to_browse(cx: &mut TestAppContext) {
+fn visual_yank_includes_the_cursor_and_keeps_the_cursor(cx: &mut TestAppContext) {
     let reply = json!({"role": "assistant", "content": [{"type": "text", "text": "the fix"}]});
     let (view, cx) = reader(cx, &[reply]);
-    assert_yank(cx, "v l l y", "the");
-    // One escape now exits browse, rather than dismissing a lingering selection.
+    assert_yank(cx, "v v l l y", "the");
+    assert_yank(cx, "space l y", "e ");
+    press_escape(cx);
+    assert!(drawn(cx, "browse-mode"));
     press_escape(cx);
     assert!(!drawn(cx, "browse-mode"));
     cx.simulate_input("draft");
@@ -72,7 +74,7 @@ fn visual_starts_on_visible_text_not_the_offscreen_start_of_a_reply(cx: &mut Tes
     let answer = bounds(cx, "answer-0-0");
     let viewport = view.read_with(cx, |view, _| view.list.state().viewport_bounds());
     assert!(answer.top() + px(48.) < viewport.top());
-    assert_yank(cx, "v y", "x");
+    assert_yank(cx, "v v y", "x");
 }
 
 #[gpui::test]
@@ -82,7 +84,7 @@ fn visual_h_shrinks_a_selection_by_one_rendered_character(cx: &mut TestAppContex
     }]});
     let (_view, cx) = reader(cx, &[reply]);
     // Cross both Markdown boundaries, then step back from the exclamation mark.
-    assert_yank(cx, "v l l l l h y", "é猫 🦀");
+    assert_yank(cx, "v v l l l l h y", "é猫 🦀");
     assert_eq!(cx.opened_url(), None);
 }
 
@@ -91,7 +93,7 @@ fn visual_word_motions_keep_the_original_anchor(cx: &mut TestAppContext) {
     let reply = json!({"role": "assistant", "content": [{"type": "text", "text": "the fix now"}]});
     let (_view, cx) = reader(cx, &[reply]);
     // Jump to 'now', back to 'fix', then to its final character.
-    assert_yank(cx, "v w w b e y", "the fix");
+    assert_yank(cx, "v v w w b e y", "the fix");
 }
 
 /// One tall paragraph with explicit Markdown hard breaks. The first and
@@ -118,14 +120,15 @@ fn visual_j_k_move_the_endpoint_but_browse_j_k_scroll(cx: &mut TestAppContext) {
         (top.item_ix, top.offset_in_item)
     };
     let start = position();
-    cx.simulate_keystrokes("v j");
+    cx.simulate_keystrokes("v v j");
     assert_eq!(position(), start, "the second line is already visible");
     cx.simulate_keystrokes("k");
     assert_eq!(position(), start);
     assert_yank(cx, "y", "a");
+    press_escape(cx);
     cx.simulate_keystrokes("j");
     let down = position();
-    assert!(down > start, "normal browse scrolling resumes after yank");
+    assert!(down > start, "normal browse scrolling resumes after Escape");
     cx.simulate_keystrokes("k");
     assert!(position() < down);
 }
@@ -134,7 +137,7 @@ fn visual_j_k_move_the_endpoint_but_browse_j_k_scroll(cx: &mut TestAppContext) {
 fn visual_j_keeps_the_anchor_and_column_across_a_short_line(cx: &mut TestAppContext) {
     let (_view, cx) = multiline_reader(cx);
     let before = bounds(cx, "answer-0-0");
-    assert_yank(cx, "v l l j j y", "alpha\nx\nalp");
+    assert_yank(cx, "v v l l j j y", "alpha\nx\nalp");
     assert_eq!(bounds(cx, "answer-0-0"), before);
 }
 
@@ -158,7 +161,7 @@ fn visual_j_follows_a_soft_wrap_without_inserting_a_newline(cx: &mut TestAppCont
             .find(|&i| caret(i).is_some_and(|b| b.top() > first.top()))
             .expect("the paragraph wraps within the viewport")
     });
-    assert_yank(cx, "v j y", &text[..=second]);
+    assert_yank(cx, "v v j y", &text[..=second]);
     assert_eq!(bounds(cx, "answer-0-0"), answer);
 }
 
@@ -169,7 +172,7 @@ fn visual_j_k_keep_two_lines_of_context_until_the_document_edges(cx: &mut TestAp
     let answer = bounds(cx, "answer-0-0");
     let line = f32::from(answer.size.height) / 40.;
     let mut top = answer.top();
-    cx.simulate_keystrokes("v k");
+    cx.simulate_keystrokes("v v k");
     assert_eq!(bounds(cx, "answer-0-0").top(), top);
     for (key, lines) in [("j", 1..40), ("k", 0..39)] {
         let start = top;
@@ -210,7 +213,7 @@ fn escape_cancels_visual_without_copying_or_leaving_browse(cx: &mut TestAppConte
     let draft = composer_text(&view, cx);
     let images = image_keys(&view, cx);
     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
-    cx.simulate_keystrokes("alt-v home v l l");
+    cx.simulate_keystrokes("alt-v home v v l l");
     press_escape(cx);
     assert!(drawn(cx, "browse-mode"));
     cx.simulate_keystrokes("y");
@@ -221,6 +224,18 @@ fn escape_cancels_visual_without_copying_or_leaving_browse(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn visual_moves_before_anchoring_and_escape_keeps_the_head(cx: &mut TestAppContext) {
+    let reply = json!({"role": "assistant", "content": [{"type": "text", "text": "the fix now"}]});
+    let (_view, cx) = reader(cx, &[reply]);
+    assert_yank(cx, "v w y", "before");
+    cx.simulate_keystrokes("space l");
+    press_escape(cx);
+    assert_yank(cx, "y", "before");
+    assert_yank(cx, "v l y", "ix");
+    assert_yank(cx, "h space l y", "ix");
+}
+
+#[gpui::test]
 fn search_steps_between_individual_matches_in_one_reply(cx: &mut TestAppContext) {
     let reply = json!({"role": "assistant", "content": [{
         "type": "text", "text": "intro hitA hitB hitC"
@@ -228,9 +243,11 @@ fn search_steps_between_individual_matches_in_one_reply(cx: &mut TestAppContext)
     let (view, cx) = reader(cx, &[reply]);
     // The suffix distinguishes occurrences. Starting a selection on the
     // message, or preselecting the entire match, gives a different range.
-    assert_yank(cx, "/ h i t enter v l l l y", "hitA");
-    assert_yank(cx, "n v l l l y", "hitB");
-    assert_yank(cx, "shift-n v l l l y", "hitA");
+    assert_yank(cx, "/ h i t enter v v l l l y", "hitA");
+    press_escape(cx);
+    assert_yank(cx, "n v v l l l y", "hitB");
+    press_escape(cx);
+    assert_yank(cx, "shift-n v v l l l y", "hitA");
     assert_eq!(composer_text(&view, cx), "");
 }
 
