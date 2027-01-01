@@ -4914,6 +4914,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn copy_shortcut_returns_modal_selection_to_live_input(cx: &mut gpui::TestAppContext) {
+        let (_view, cx, rx) = keyboard_pane(cx);
+        cx.simulate_keystrokes("alt-v v l l");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-shift-c"
+        });
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("abc"));
+        assert!(typed_bytes(&rx).is_empty());
+        cx.simulate_keystrokes("j");
+        cx.run_until_parked();
+        assert_eq!(typed_bytes(&rx), b"j");
+    }
+
+    #[gpui::test]
+    fn held_copy_mode_exit_keys_stay_local_until_a_fresh_press(cx: &mut gpui::TestAppContext) {
+        let (_view, cx, rx) = keyboard_pane(cx);
+        for (key, bytes) in [("escape", b"\x1b"), ("y", b"y")] {
+            cx.simulate_keystrokes("alt-v v l l");
+            let mut keystroke = gpui_kit::Keystroke::parse(key).unwrap();
+            if key == "y" {
+                keystroke.key_char = Some("y".into());
+            }
+            for is_held in [false, true, true] {
+                cx.simulate_event(gpui_kit::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                });
+            }
+            cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            assert!(typed_bytes(&rx).is_empty(), "held {key} reached the shell");
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(typed_bytes(&rx), bytes, "fresh {key} must reach the shell");
+        }
+    }
+
+    #[gpui::test]
     fn live_output_does_not_extend_the_copy_selection(cx: &mut gpui::TestAppContext) {
         let (view, cx, rx) = keyboard_pane(cx);
         let output = |cx: &mut VisualTestContext, bytes: &[u8]| {
