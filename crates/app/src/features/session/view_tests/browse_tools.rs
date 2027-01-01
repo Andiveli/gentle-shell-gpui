@@ -53,13 +53,11 @@ fn assert_yank(cx: &mut VisualTestContext, keys: &str, expected: &str) {
 }
 
 #[gpui::test]
-fn visual_yank_includes_the_cursor_and_keeps_the_cursor(cx: &mut TestAppContext) {
+fn visual_yank_returns_to_browse_one_escape_from_the_composer(cx: &mut TestAppContext) {
     let reply = json!({"role": "assistant", "content": [{"type": "text", "text": "the fix"}]});
     let (view, cx) = reader(cx, &[reply]);
     assert_yank(cx, "v v l l y", "the");
-    assert_yank(cx, "space l y", "e ");
-    press_escape(cx);
-    assert!(drawn(cx, "browse-mode"));
+    assert_eq!(composer_text(&view, cx), "");
     press_escape(cx);
     assert!(!drawn(cx, "browse-mode"));
     cx.simulate_input("draft");
@@ -125,10 +123,9 @@ fn visual_j_k_move_the_endpoint_but_browse_j_k_scroll(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("k");
     assert_eq!(position(), start);
     assert_yank(cx, "y", "a");
-    press_escape(cx);
     cx.simulate_keystrokes("j");
     let down = position();
-    assert!(down > start, "normal browse scrolling resumes after Escape");
+    assert!(down > start, "normal browse scrolling resumes after yank");
     cx.simulate_keystrokes("k");
     assert!(position() < down);
 }
@@ -232,7 +229,7 @@ fn visual_moves_before_anchoring_and_escape_keeps_the_head(cx: &mut TestAppConte
     press_escape(cx);
     assert_yank(cx, "y", "before");
     assert_yank(cx, "v l y", "ix");
-    assert_yank(cx, "h space l y", "ix");
+    assert_yank(cx, "v w space l y", "fi");
 }
 
 #[gpui::test]
@@ -244,9 +241,7 @@ fn search_steps_between_individual_matches_in_one_reply(cx: &mut TestAppContext)
     // The suffix distinguishes occurrences. Starting a selection on the
     // message, or preselecting the entire match, gives a different range.
     assert_yank(cx, "/ h i t enter v v l l l y", "hitA");
-    press_escape(cx);
     assert_yank(cx, "n v v l l l y", "hitB");
-    press_escape(cx);
     assert_yank(cx, "shift-n v v l l l y", "hitA");
     assert_eq!(composer_text(&view, cx), "");
 }

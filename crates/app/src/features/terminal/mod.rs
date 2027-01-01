@@ -4908,6 +4908,9 @@ mod tests {
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some("abc"));
         assert!(typed_bytes(&rx).is_empty(), "visual copy wrote to the PTY");
+        cx.simulate_keystrokes("j");
+        cx.run_until_parked();
+        assert_eq!(typed_bytes(&rx), b"j", "y must restore shell input");
     }
 
     #[gpui::test]
@@ -4933,6 +4936,8 @@ mod tests {
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some("pick"));
         assert!(typed_bytes(&rx).is_empty());
+        let offset = view.read_with(cx, |view, _| view.term.lock().display_offset());
+        assert_eq!(offset, 0, "y must return to live output");
     }
 
     #[gpui::test]
