@@ -93,7 +93,7 @@ impl Cursor {
             }
             let list = view.list.state();
             if let Some(cursor) = view.browse.as_mut().and_then(|b| b.reader.cursor.as_mut())
-                && cursor.anchor.is_some()
+                && cursor.visual
                 && cursor
                     .pending_step
                     .as_ref()

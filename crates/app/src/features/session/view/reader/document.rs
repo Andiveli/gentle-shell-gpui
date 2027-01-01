@@ -105,6 +105,7 @@ impl SessionView {
                             entity,
                             text,
                             hit: None,
+                            visual: false,
                             anchor: None,
                             head: range.start + first,
                             preferred_x: None,
@@ -193,6 +194,7 @@ impl Reader {
                     preferred_x: None,
                     pending_step: None,
                     hit: Some(range),
+                    visual: false,
                     anchor: None,
                 };
                 let viewport = list.viewport_bounds();

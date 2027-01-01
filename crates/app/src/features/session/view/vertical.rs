@@ -92,10 +92,17 @@ pub(super) fn step(
     // Query the leading caret of each displayed character: the downstream
     // side of a wrap is on the new line. Unlike a point hit, caret geometry
     // can reach the rest of a laid-out paragraph beyond the clipping mask.
-    let caret = |i| {
-        state.bounds_for_source_offset(source_at(&text, i)?, CaretAffinity::Downstream)
-    };
-    let Some(current) = caret(offset) else {
+    let caret = |source| state.bounds_for_source_offset(source, CaretAffinity::Downstream);
+    // A horizontal motion can land on the synthetic space between cells.
+    // Borrow the next cell's geometry without changing the copied range.
+    let current_source = body[offset..]
+        .char_indices()
+        .find_map(|(i, c)| match source_at(&text, offset + i) {
+            None if c == ' ' => None,
+            source => Some(source),
+        })
+        .flatten();
+    let Some(current) = current_source.and_then(caret) else {
         return Motion::NeedsPaint { delta: px(0.) };
     };
     let x = preferred_x.unwrap_or(current.left());
@@ -115,7 +122,12 @@ pub(super) fn step(
         if matches!(c, '\n' | '\r') {
             continue;
         }
-        let Some(bounds) = caret(i) else {
+        let source = source_at(&text, i);
+        // Rendered table separators have no source glyph, even after a repaint.
+        if c == ' ' && source.is_none() {
+            continue;
+        }
+        let Some(bounds) = source.and_then(caret) else {
             // A separate virtualized block may not yet have a layout. Do
             // not invent its text position or advance to a later block.
             let extent = state.bounds();
@@ -208,6 +220,42 @@ mod tests {
                 step(state, &list, 0, None, Down),
                 Motion::NeedsPaint { delta: px(0.) }
             );
+        });
+    }
+
+    const TABLE: &str = "| Key | Name |\n| --- | --- |\n| A | Red |\n| B | Blue |\n\nFirst\n\nSecond";
+
+    #[gpui::test]
+    fn up_below_a_table_reaches_the_previous_line_without_scrolling(cx: &mut TestAppContext) {
+        let (view, cx) = painted(TABLE, cx);
+        view.read_with(cx, |view, cx| {
+            let state = view.markdown[&(0, 0)].0.read(cx);
+            let text = state.rendered_text();
+            let start = text.as_str().find("Second").unwrap();
+            let first = text.as_str().find("First").unwrap();
+            let moved = step(state, &view.list.state(), start, None, Up);
+            let Motion::Moved { offset, delta, .. } = moved else {
+                panic!("expected first line below table, got {moved:?}");
+            };
+            assert_eq!((offset, delta), (first, px(0.)));
+        });
+    }
+
+    #[gpui::test]
+    fn vertical_table_motion_preserves_the_column_in_both_directions(cx: &mut TestAppContext) {
+        let (view, cx) = painted(TABLE, cx);
+        view.read_with(cx, |view, cx| {
+            let state = view.markdown[&(0, 0)].0.read(cx);
+            let text = state.rendered_text();
+            let red = text.as_str().find("Red").unwrap();
+            let blue = text.as_str().find("Blue").unwrap();
+            for (from, dir, to) in [(red, Down, blue), (blue, Up, red)] {
+                let moved = step(state, &view.list.state(), from, None, dir);
+                let Motion::Moved { offset, delta, .. } = moved else {
+                    panic!("expected adjacent table row, got {moved:?}");
+                };
+                assert_eq!((offset, delta), (to, px(0.)));
+            }
         });
     }
 
