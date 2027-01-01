@@ -1,5 +1,9 @@
 //! Keyboard navigation over rio's live scrollback, independent of the PTY cursor.
 
+mod search;
+
+pub(super) use search::Search;
+
 use super::{
     Column, Context, Crosswords, KeyDownEvent, Line, Listener, Pos, Scroll, Selection, SelectionType,
     Side, TerminalView, Wide, Window, keys,
@@ -234,6 +238,7 @@ impl TerminalView {
     ) {
         self.drop_first_interrupt(cx);
         self.marked = None;
+        self.copy_search = Search::default();
         let mut term = self.term.lock();
         term.selection = None;
         if self.copy_mode.take().is_some() {
@@ -262,6 +267,12 @@ impl TerminalView {
     ) {
         cx.stop_propagation();
         let ks = &event.keystroke;
+        if let Some(mode) = &mut self.copy_mode
+            && self.copy_search.handle(event, mode, &mut self.term.lock())
+        {
+            cx.notify();
+            return;
+        }
         if ks.key == "escape" {
             self.toggle_copy_mode(&keys::ToggleCopyMode, window, cx);
         } else if let Some(mode) = &mut self.copy_mode {

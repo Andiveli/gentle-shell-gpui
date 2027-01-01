@@ -320,6 +320,7 @@ pub struct TerminalView {
     reported_move: Option<(u8, usize, usize)>,
     scroll_accum: f32,
     copy_mode: Option<copy_mode::CopyMode>,
+    copy_search: copy_mode::Search,
     copy_exit_key: Option<String>,
     /// Dead-key / IME composition in progress.
     marked: Option<String>,
@@ -820,6 +821,7 @@ impl TerminalView {
             reported_move: None,
             scroll_accum: 0.,
             copy_mode: None,
+            copy_search: copy_mode::Search::default(),
             copy_exit_key: None,
             marked: None,
             shell_idle,
@@ -3303,6 +3305,19 @@ impl Render for TerminalView {
                 this.drop_paths(std::slice::from_ref(&drag.path), window, cx);
             }))
             .child(grid)
+            .when_some(self.copy_search.prompt(), |this, prompt| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(rems(PADDING / 16.))
+                        .right(rems(PADDING / 16.))
+                        .max_w_full()
+                        .truncate()
+                        .bg(ui::surface())
+                        .text_color(ui::fg())
+                        .child(prompt),
+                )
+            })
             .when_some(self.error.clone(), |this, error| {
                 this.child(
                     div()
