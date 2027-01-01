@@ -1,5 +1,9 @@
 //! Keyboard navigation over rio's live scrollback, independent of the PTY cursor.
 
+mod search;
+
+pub(super) use search::Search;
+
 use super::{
     Column, Context, Crosswords, KeyDownEvent, Line, Listener, Pos, Scroll, Selection, SelectionType,
     Side, TerminalView, Wide, Window, keys,
@@ -37,6 +41,58 @@ pub(super) struct CopyMode {
     cursor: Cell,
     anchor: Option<(Cell, bool)>,
     pending_g: bool,
+}
+
+// Walk glyphs, not raw cells: a wide character's spacer is never a stop.
+fn adjacent(term: &Crosswords<Listener>, mut pos: Pos, back: bool) -> Option<Pos> {
+    loop {
+        if back {
+            if pos.col.0 > 0 {
+                pos.col.0 -= 1;
+            } else if pos.row.0 > -(term.history_size() as i32) {
+                pos.row.0 -= 1;
+                pos.col.0 = term.columns() - 1;
+            } else {
+                return None;
+            }
+        } else if pos.col.0 + 1 < term.columns() {
+            pos.col.0 += 1;
+        } else if pos.row.0 + 1 < term.screen_lines() as i32 {
+            pos.row.0 += 1;
+            pos.col.0 = 0;
+        } else {
+            return None;
+        }
+        if !matches!(term.grid[pos.row].inner[pos.col.0].wide(), Wide::Spacer) {
+            return Some(pos);
+        }
+    }
+}
+
+fn word(term: &Crosswords<Listener>, start: Pos, key: &str) -> Pos {
+    let class = |p: Pos| match term.grid[p.row].inner[p.col.0].c() {
+        c if c.is_whitespace() || c == '\0' => 0,
+        c if c.is_alphanumeric() || c == '_' => 1,
+        _ => 2,
+    };
+    let mut pos = start;
+    while let Some(next) = adjacent(term, pos, key == "b") {
+        pos = next;
+        let kind = class(pos);
+        if kind == 0 {
+            continue;
+        }
+        let Some(other) = adjacent(term, pos, key != "e") else {
+            return pos;
+        };
+        let earlier = Line(other.row.0.min(pos.row.0));
+        if class(other) != kind
+            || (other.row != pos.row && !term.grid[earlier].inner[term.columns() - 1].wrapline())
+        {
+            return pos;
+        }
+    }
+    start
 }
 
 impl CopyMode {
@@ -87,9 +143,44 @@ impl CopyMode {
         let mut pos = self.reveal_cursor(term);
         let page = term.screen_lines() as i32;
         let half = (page / 2).max(1);
-        let delta = match (ks.key.as_str(), mods.shift, mods.control) {
-            ("k" | "up", false, false) => 1,
-            ("j" | "down", false, false) => -1,
+        let key = if ks.key_char.as_deref() == Some("$") {
+            "$"
+        } else {
+            ks.key.as_str()
+        };
+        let delta = match (key, mods.shift, mods.control) {
+            ("k" | "up" | "j" | "down", false, false) => {
+                let up = matches!(key, "k" | "up");
+                pos.row.0 += if up { -1 } else { 1 };
+                let top = -(term.display_offset() as i32);
+                let margin = 2.min((page - 1) / 2);
+                let scroll = if up {
+                    (top + margin - pos.row.0).max(0)
+                } else {
+                    (top + page - 1 - margin - pos.row.0).min(0)
+                };
+                if scroll != 0 {
+                    term.scroll_display(Scroll::Delta(scroll));
+                }
+                0
+            }
+            (key @ ("w" | "b" | "e"), false, false) => {
+                pos = word(term, pos, key);
+                0
+            }
+            ("0", false, false) => {
+                pos.col.0 = 0;
+                0
+            }
+            ("4", true, false) | ("$", _, false) => {
+                pos.col.0 = (0..term.columns())
+                    .rfind(|&i| {
+                        let cell = &term.grid[pos.row].inner[i];
+                        !matches!(cell.wide(), Wide::Spacer) && !matches!(cell.c(), ' ' | '\0')
+                    })
+                    .unwrap_or(0);
+                0
+            }
             ("pageup", _, false) | ("b", false, true) => page,
             ("pagedown", _, false) | ("f", false, true) => -page,
             ("u", false, true) => half,
@@ -117,7 +208,7 @@ impl CopyMode {
                 pos.col.0 += if wide { 2 } else { 1 };
                 0
             }
-            ("v" | "V", _, false) => {
+            ("v" | "V", _, false) | ("space", false, false) => {
                 let lines = mods.shift || ks.key == "V";
                 self.anchor = match self.anchor {
                     Some((_, previous)) if previous == lines => None,
@@ -147,13 +238,24 @@ impl TerminalView {
     ) {
         self.drop_first_interrupt(cx);
         self.marked = None;
+        self.copy_search = Search::default();
         let mut term = self.term.lock();
         term.selection = None;
         if self.copy_mode.take().is_some() {
             term.scroll_display(Scroll::Bottom);
         } else {
+            let cursor = term.cursor();
+            let top = -(term.display_offset() as i32);
+            let bottom = top + term.screen_lines() as i32 - 1;
+            let pos = if cursor.content == super::CursorShape::Hidden
+                || !(top..=bottom).contains(&cursor.pos.row.0)
+            {
+                Pos::new(Line(bottom), Column(0))
+            } else {
+                cursor.pos
+            };
             self.copy_mode = Some(CopyMode {
-                cursor: Cell::at(&term, term.cursor().pos),
+                cursor: Cell::at(&term, pos),
                 anchor: None,
                 pending_g: false,
             });
@@ -169,6 +271,12 @@ impl TerminalView {
     ) {
         cx.stop_propagation();
         let ks = &event.keystroke;
+        if let Some(mode) = &mut self.copy_mode
+            && self.copy_search.handle(event, mode, &mut self.term.lock())
+        {
+            cx.notify();
+            return;
+        }
         if ks.key == "escape" {
             self.toggle_copy_mode(&keys::ToggleCopyMode, window, cx);
         } else if let Some(mode) = &mut self.copy_mode {
