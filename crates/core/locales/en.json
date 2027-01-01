@@ -1148,6 +1148,7 @@
   "session.view.unknown": "unknown",
   "session.view.working": "Working…",
   "session.view.browse_mode": "Browse · Esc to exit",
+  "session.view.browse_cursor": "Visual · v/Space to select · Esc to exit",
   "session.view.browse_visual": "Visual · y to copy · Esc to cancel",
   "session.view.browse_no_match": "No matches",
   "session.view.no_hints": "No visible actions",

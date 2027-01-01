@@ -92,10 +92,17 @@ pub(super) fn step(
     // Query the leading caret of each displayed character: the downstream
     // side of a wrap is on the new line. Unlike a point hit, caret geometry
     // can reach the rest of a laid-out paragraph beyond the clipping mask.
-    let caret = |i| {
-        state.bounds_for_source_offset(source_at(&text, i)?, CaretAffinity::Downstream)
-    };
-    let Some(current) = caret(offset) else {
+    let caret = |source| state.bounds_for_source_offset(source, CaretAffinity::Downstream);
+    // A horizontal motion can land on the synthetic space between cells.
+    // Borrow the next cell's geometry without changing the copied range.
+    let current_source = body[offset..]
+        .char_indices()
+        .find_map(|(i, c)| match source_at(&text, offset + i) {
+            None if c == ' ' => None,
+            source => Some(source),
+        })
+        .flatten();
+    let Some(current) = current_source.and_then(caret) else {
         return Motion::NeedsPaint { delta: px(0.) };
     };
     let x = preferred_x.unwrap_or(current.left());
@@ -115,7 +122,12 @@ pub(super) fn step(
         if matches!(c, '\n' | '\r') {
             continue;
         }
-        let Some(bounds) = caret(i) else {
+        let source = source_at(&text, i);
+        // Rendered table separators have no source glyph, even after a repaint.
+        if c == ' ' && source.is_none() {
+            continue;
+        }
+        let Some(bounds) = source.and_then(caret) else {
             // A separate virtualized block may not yet have a layout. Do
             // not invent its text position or advance to a later block.
             let extent = state.bounds();

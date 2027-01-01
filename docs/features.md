@@ -47,6 +47,10 @@ The app does not reimplement Gentle Shell. Each tab starts `gentle-shell --mode 
 
 <a id="your-workspace"></a>
 
+### Reading the chat with the keyboard
+
+Press Alt+V to browse the transcript. Search with `/` and Enter, then use `n` or `N` to step between matches. Press `v` to place a cursor at the match or the first visible text. Move with `h/j/k/l`, `w/b/e` or `0/$` without selecting. Press `v` again or Space to start a selection. Move to extend it, including across table rows. Press `y` to copy or Esc to cancel; both leave the cursor at the endpoint. With no selection, Esc returns to browsing. Press Esc again to return to the composer.
+
 ## Your workspace
 
 <a id="command-center"></a>

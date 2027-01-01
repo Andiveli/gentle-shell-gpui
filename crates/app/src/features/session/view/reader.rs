@@ -26,6 +26,7 @@ struct Cursor {
     entity: Entity<TextViewState>,
     text: RenderedText,
     hit: Option<Range<usize>>,
+    visual: bool,
     // UTF-8 boundaries of the first bytes of the two included characters.
     anchor: Option<usize>,
     head: usize,
@@ -48,10 +49,12 @@ impl Cursor {
         }
         if let Some(range) = self.selection() {
             marks.push(RangeHighlight::new(range, ui::accent().opacity(0.28)));
-            if let Some(c) = self.text.as_str()[self.head..].chars().next() {
-                let caret = self.head..self.head + c.len_utf8();
-                marks.push(RangeHighlight::new(caret, ui::petal().opacity(0.72)));
-            }
+        }
+        if self.visual
+            && let Some(c) = self.text.as_str()[self.head..].chars().next()
+        {
+            let caret = self.head..self.head + c.len_utf8();
+            marks.push(RangeHighlight::new(caret, ui::petal().opacity(0.72)));
         }
         self.entity.update(cx, |state, cx| {
             if state.rendered_text() != self.text
@@ -78,23 +81,23 @@ impl Reader {
         self.missed = false;
     }
 
-    fn visual(&self) -> bool {
-        self.cursor.as_ref().is_some_and(|c| c.anchor.is_some())
-    }
-
-    fn finish_selection(&mut self, cx: &mut App) {
-        if let Some(cursor) = &mut self.cursor
-            && let Some(hit) = &cursor.hit
-        {
-            // Repeating a search continues from the match, not the yank end.
-            cursor.anchor = None;
-            cursor.pending_step = None;
+    fn cancel_visual(&mut self, cx: &mut App) -> bool {
+        let Some(cursor) = self.cursor.as_mut().filter(|c| c.visual) else {
+            return false;
+        };
+        cursor.pending_step = None;
+        if cursor.anchor.take().is_some() {
+            cursor.paint(false, cx);
+        } else if let Some(hit) = &cursor.hit {
+            // Leave the search result in place for n/N after exiting visual mode.
+            cursor.visual = false;
             cursor.preferred_x = None;
             cursor.head = hit.start;
             cursor.paint(false, cx);
         } else {
             self.invalidate(0, cx);
         }
+        true
     }
 
     fn key(
@@ -134,7 +137,7 @@ impl Reader {
         }) {
             self.invalidate(0, cx);
         }
-        if let Some(cursor) = self.cursor.as_mut().filter(|c| c.anchor.is_some()) {
+        if let Some(cursor) = self.cursor.as_mut().filter(|c| c.visual) {
             cursor.pending_step = None;
             match (key.modifiers.shift, k) {
                 (false, "j" | "down" | "k" | "up") => {
@@ -145,12 +148,16 @@ impl Reader {
                     };
                     cursor.vertical(direction, &view.list.state(), window, cx);
                 }
-                (false, "v") => self.finish_selection(cx),
+                (false, "v" | "space") => {
+                    cursor.anchor.get_or_insert(cursor.head);
+                    cursor.paint(false, cx);
+                }
                 (false, "y") => {
                     if let Some(range) = cursor.selection() {
                         view.copy_text(cursor.text.as_str()[range].to_owned(), cx);
+                        cursor.anchor = None;
+                        cursor.paint(false, cx);
                     }
-                    self.finish_selection(cx);
                 }
                 _ => cursor.motion(key, cx),
             }
@@ -165,7 +172,7 @@ impl Reader {
                     self.cursor = view.first_visible_text(cx);
                 }
                 if let Some(cursor) = &mut self.cursor {
-                    cursor.anchor = Some(cursor.head);
+                    cursor.visual = true;
                     cursor.paint(false, cx);
                 }
             }
@@ -191,11 +198,7 @@ impl SessionView {
         if reader.input.take().is_some() {
             return true;
         }
-        if reader.visual() {
-            reader.finish_selection(cx);
-            return true;
-        }
-        false
+        reader.cancel_visual(cx)
     }
 
     pub(super) fn reader_key(
@@ -227,8 +230,12 @@ impl SessionView {
         let reader = &self.browse.as_ref()?.reader;
         let label = if let Some(input) = &reader.input {
             format!("/{input}▏")
-        } else if reader.visual() {
-            language::text(cx, "session.view.browse_visual").to_string()
+        } else if let Some(cursor) = reader.cursor.as_ref().filter(|c| c.visual) {
+            if cursor.anchor.is_some() {
+                language::text(cx, "session.view.browse_visual").to_string()
+            } else {
+                language::text(cx, "session.view.browse_cursor").to_string()
+            }
         } else if reader.missed {
             language::text(cx, "session.view.browse_no_match").to_string()
         } else {
