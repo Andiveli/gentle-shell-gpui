@@ -244,12 +244,16 @@ impl TerminalView {
         if self.copy_mode.take().is_some() {
             term.scroll_display(Scroll::Bottom);
         } else {
-            let mut pos = term.cursor().pos;
+            let cursor = term.cursor();
             let top = -(term.display_offset() as i32);
-            let height = term.screen_lines() as i32;
-            if !(top..top + height).contains(&pos.row.0) {
-                pos = Pos::new(Line(top + height / 2), Column(0));
-            }
+            let bottom = top + term.screen_lines() as i32 - 1;
+            let pos = if cursor.content == super::CursorShape::Hidden
+                || !(top..=bottom).contains(&cursor.pos.row.0)
+            {
+                Pos::new(Line(bottom), Column(0))
+            } else {
+                cursor.pos
+            };
             self.copy_mode = Some(CopyMode {
                 cursor: Cell::at(&term, pos),
                 anchor: None,
