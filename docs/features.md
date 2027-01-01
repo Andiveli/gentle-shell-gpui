@@ -49,7 +49,7 @@ The app does not reimplement Gentle Shell. Each tab starts `gentle-shell --mode 
 
 ### Reading the chat with the keyboard
 
-Press Alt+V to browse the transcript. Search with `/` and Enter, then use `n` or `N` to step between matches. Press `v` to place a cursor at the match or the first visible text. Move with `h/j/k/l`, `w/b/e` or `0/$` without selecting. Press `v` again or Space to start a selection. Move to extend it, including across table rows. Press `y` to copy or Esc to cancel; both leave the cursor at the endpoint. With no selection, Esc returns to browsing. Press Esc again to return to the composer.
+Press Alt+V to browse the transcript. Search with `/` and Enter, then use `n` or `N` to step between matches. Press `v` to place a cursor at the match or the first visible text. Move with `h/j/k/l`, `w/b/e` or `0/$` without selecting. Press `v` again or Space to start a selection. Move to extend it, including across table rows. Press `y` to copy the selection and return to browsing. Without a selection, `y` does nothing. Esc cancels a selection without moving the cursor; with no selection, Esc returns to browsing. From there, press `i` or Esc to return to the composer.
 
 ## Your workspace
 
@@ -200,6 +200,8 @@ The explorer starts at the focused pane's folder and lists one folder at a time,
 ---
 
 ### Terminal panes — Your login shell, in a real PTY
+
+**Copy without a mouse.** Press Alt+V in a terminal. Use `h j k l` or the arrows to move, `gg` / `G` to jump to the top / bottom and Ctrl+U / Ctrl+D or Ctrl+B / Ctrl+F to move a half or full page. Press `v` to select characters or `V` for lines, move to extend the selection, then press `y` or the usual Copy shortcut to copy the selection and return to the live terminal. Esc exits without copying. Remap **Toggle copy mode** in Keyboard settings.
 
 Your login shell in a real PTY (rio-vt) with the Gentleman colors; ⌘⇧T opens a terminal tab. The cursor is a thin line by default; a program that asks for a block or an underline gets it. Box-drawing lines are drawn to join across rows and columns (the dashed and double ones too), and Block Elements such as `▎` as fills, so a program's borders and bars come out continuous. Images a program prints (Kitty graphics, sixel, iTerm2) are shown in the pane, and image tools (chafa, timg, yazi, viu, `kitten icat`, img2sixel) send them: the pane answers their queries as a graphics terminal. Images a program prints in a local Windows terminal have not been verified: Windows' pseudo-terminal (ConPTY) may not pass them through.
 

@@ -88,8 +88,18 @@ impl Reader {
         cursor.pending_step = None;
         if cursor.anchor.take().is_some() {
             cursor.paint(false, cx);
-        } else if let Some(hit) = &cursor.hit {
+        } else {
+            self.return_to_browse(cx);
+        }
+        true
+    }
+
+    fn return_to_browse(&mut self, cx: &mut App) {
+        if let Some(cursor) = &mut self.cursor
+            && let Some(hit) = &cursor.hit
+        {
             // Leave the search result in place for n/N after exiting visual mode.
+            cursor.anchor = None;
             cursor.visual = false;
             cursor.preferred_x = None;
             cursor.head = hit.start;
@@ -97,7 +107,6 @@ impl Reader {
         } else {
             self.invalidate(0, cx);
         }
-        true
     }
 
     fn key(
@@ -155,8 +164,7 @@ impl Reader {
                 (false, "y") => {
                     if let Some(range) = cursor.selection() {
                         view.copy_text(cursor.text.as_str()[range].to_owned(), cx);
-                        cursor.anchor = None;
-                        cursor.paint(false, cx);
+                        self.return_to_browse(cx);
                     }
                 }
                 _ => cursor.motion(key, cx),
