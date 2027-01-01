@@ -176,9 +176,7 @@ impl TerminalView {
                 && ks.modifiers == gpui_kit::Modifiers::none()
                 && mode.anchor.is_some()
             {
-                mode.refresh(&mut self.term.lock());
                 self.copy(&keys::Copy, window, cx);
-                self.toggle_copy_mode(&keys::ToggleCopyMode, window, cx);
             } else {
                 mode.navigate(&mut self.term.lock(), event);
                 cx.notify();

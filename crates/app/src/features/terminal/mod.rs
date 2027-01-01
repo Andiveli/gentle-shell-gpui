@@ -320,6 +320,7 @@ pub struct TerminalView {
     reported_move: Option<(u8, usize, usize)>,
     scroll_accum: f32,
     copy_mode: Option<copy_mode::CopyMode>,
+    copy_exit_key: Option<String>,
     /// Dead-key / IME composition in progress.
     marked: Option<String>,
     /// Tells whether the shell is idle at its prompt; `None` when it can't
@@ -819,6 +820,7 @@ impl TerminalView {
             reported_move: None,
             scroll_accum: 0.,
             copy_mode: None,
+            copy_exit_key: None,
             marked: None,
             shell_idle,
             double_interrupt: DoubleInterrupt::default(),
@@ -1339,15 +1341,20 @@ impl TerminalView {
 
     /// Copy (⌘C; Ctrl+Shift+C or Ctrl+Insert off macOS): the terminal's
     /// selection to the clipboard.
-    fn copy(&mut self, _: &keys::Copy, _: &mut Window, cx: &mut Context<Self>) {
+    fn copy(&mut self, _: &keys::Copy, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_first_interrupt(cx);
-        if let Some(text) = self
-            .term
-            .lock()
-            .selection_to_string()
-            .filter(|t| !t.is_empty())
-        {
+        let text = {
+            let mut term = self.term.lock();
+            if let Some(mode) = self.copy_mode {
+                mode.refresh(&mut term);
+            }
+            term.selection_to_string()
+        };
+        if let Some(text) = text.filter(|t| !t.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+            if self.copy_mode.is_some() {
+                self.toggle_copy_mode(&keys::ToggleCopyMode, window, cx);
+            }
         }
     }
 
@@ -1600,11 +1607,22 @@ impl TerminalView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &event.keystroke;
+        // Consume auto-repeat from the key that closed copy mode, not a fresh press.
+        if self.copy_exit_key.as_deref() == Some(ks.key.as_str()) {
+            if event.is_held {
+                cx.stop_propagation();
+                return;
+            }
+            self.copy_exit_key = None;
+        }
         if self.copy_mode.is_some() {
             self.copy_mode_key(event, window, cx);
+            if self.copy_mode.is_none() {
+                self.copy_exit_key = Some(ks.key.clone());
+            }
             return;
         }
-        let ks = &event.keystroke;
         let interrupt = self.marked.is_none() && keys::is_interrupt(ks);
         if !interrupt {
             self.drop_first_interrupt(cx);

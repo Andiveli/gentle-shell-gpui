@@ -201,7 +201,7 @@ The explorer starts at the focused pane's folder and lists one folder at a time,
 
 ### Terminal panes — Your login shell, in a real PTY
 
-**Copy without a mouse.** Press Alt+V in a terminal. Use `h j k l` or the arrows to move, `gg` / `G` to jump to the top / bottom and Ctrl+U / Ctrl+D or Ctrl+B / Ctrl+F to move a half or full page. Press `v` to select characters or `V` for lines, move to extend the selection, then `y` to copy and return to the live terminal. Esc exits without copying. Remap **Toggle copy mode** in Keyboard settings.
+**Copy without a mouse.** Press Alt+V in a terminal. Use `h j k l` or the arrows to move, `gg` / `G` to jump to the top / bottom and Ctrl+U / Ctrl+D or Ctrl+B / Ctrl+F to move a half or full page. Press `v` to select characters or `V` for lines, move to extend the selection, then press `y` or the usual Copy shortcut to copy the selection and return to the live terminal. Esc exits without copying. Remap **Toggle copy mode** in Keyboard settings.
 
 Your login shell in a real PTY (rio-vt) with the Gentleman colors; ⌘⇧T opens a terminal tab. The cursor is a thin line by default; a program that asks for a block or an underline gets it. Box-drawing lines are drawn to join across rows and columns (the dashed and double ones too), and Block Elements such as `▎` as fills, so a program's borders and bars come out continuous. Images a program prints (Kitty graphics, sixel, iTerm2) are shown in the pane, and image tools (chafa, timg, yazi, viu, `kitten icat`, img2sixel) send them: the pane answers their queries as a graphics terminal. Images a program prints in a local Windows terminal have not been verified: Windows' pseudo-terminal (ConPTY) may not pass them through.
 
