@@ -1149,7 +1149,7 @@
   "session.view.working": "Working…",
   "session.view.browse_mode": "Browse · Esc to exit",
   "session.view.browse_cursor": "Visual · v/Space to select · Esc to exit",
-  "session.view.browse_visual": "Visual · y to copy · Esc to cancel",
+  "session.view.browse_visual": "Visual · y to copy and browse · Esc to cancel",
   "session.view.browse_no_match": "No matches",
   "session.view.no_hints": "No visible actions",
   "session.view.balance_hint": "This key has no balance or plan on that endpoint. If you signed in with a coding plan, check that you picked the right endpoint: Z.AI has a China one and an international one.",
