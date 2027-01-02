@@ -14,10 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - pr: 2010
-            revision: d9c605dfe91bcf938b0298db7641a840a46b4a1e
-          - pr: 2114
-            revision: 403b4a5a85431e2d380c4317fcb6ad996b2f5424
+          - pr: 16
+            revision: 65d5aea5e282a0a086c55d7ad4d218dac8404f1d
+          - pr: 15
+            revision: 3d71de4a2ecf0c3303d591f04dad8516475d4db8
     name: Check PR ${{ matrix.pr }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
