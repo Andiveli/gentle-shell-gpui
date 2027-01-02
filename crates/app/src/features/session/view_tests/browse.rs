@@ -69,6 +69,27 @@ fn alt_v_can_begin_a_user_chord(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn browse_yields_to_a_custom_paging_shortcut(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx);
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = opened.clone();
+    cx.update(|_, cx| {
+        crate::app::bind_keys_from(
+            gentle_core::keymap::parse(
+                r#"{"bindings":[{"keys":"ctrl-d","action":"gentle::OpenPalette"}]}"#,
+            ),
+            cx,
+        );
+        cx.on_action(move |_: &crate::features::workspace::OpenPalette, _| observed.set(true));
+    });
+    cx.simulate_keystrokes("alt-v");
+    assert!(drawn(cx, "browse-mode"));
+    cx.simulate_keystrokes("ctrl-d");
+    assert!(opened.get());
+    assert_eq!(composer_text(&view, cx), "draft");
+}
+
+#[gpui::test]
 fn alt_v_browses_the_transcript_while_the_reply_streams(cx: &mut TestAppContext) {
     let (view, cx) = conversation(cx);
     let state = view.read_with(cx, |view, _| view.list.state());
