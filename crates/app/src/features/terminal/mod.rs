@@ -321,6 +321,8 @@ pub struct TerminalView {
     scroll_accum: f32,
     copy_mode: Option<copy_mode::CopyMode>,
     copy_exit_key: Option<String>,
+    // Only Setup may defer text. Never replay keys typed in copy mode.
+    pending_setup: Option<String>,
     /// Dead-key / IME composition in progress.
     marked: Option<String>,
     /// Tells whether the shell is idle at its prompt; `None` when it can't
@@ -828,6 +830,7 @@ impl TerminalView {
             scroll_accum: 0.,
             copy_mode: None,
             copy_exit_key: None,
+            pending_setup: None,
             marked: None,
             shell_idle,
             double_interrupt: DoubleInterrupt::default(),
@@ -1260,7 +1263,13 @@ impl TerminalView {
                     break;
                 }
             }
-            let _ = this.update(cx, |this, cx| this.input(text.into_bytes(), cx));
+            let _ = this.update(cx, |this, cx| {
+                if this.copy_mode.is_some() && !this.exited {
+                    this.pending_setup = Some(text);
+                } else {
+                    this.input(text.into_bytes(), cx);
+                }
+            });
         })
         .detach();
     }
