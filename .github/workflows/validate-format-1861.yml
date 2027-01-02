@@ -1,0 +1,30 @@
+name: Check keyboard PR formatting
+on:
+  push:
+    branches: [validation/format-1861]
+    paths: [.github/workflows/validate-format-1861.yml]
+permissions:
+  contents: read
+jobs:
+  format:
+    if: github.repository == 'Andiveli/gentle-shell-gpui'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: 2010
+            revision: 48e300a910e21741062a1111399f91c8ad406be1
+          - pr: 2114
+            revision: 547e0fc02bd516f06e030922455559a03ca40883
+    name: Check PR ${{ matrix.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Check stable rustfmt and print differences
+        run: |
+          rustup component add rustfmt --toolchain stable
+          cargo +stable fmt --all -- --check
