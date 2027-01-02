@@ -3119,6 +3119,8 @@ impl Render for SessionView {
             })
             .map(|main| {
                 let (composer, strip) = self.render_composer(rem_size, window, cx);
+                let path_menu = self.render_path_menu(cx);
+                self.path_menu_showing = path_menu.is_some();
                 // Bar docks the composer in a strip across the pane, on a
                 // hairline; Prompt adds its status strip along the bottom.
                 let dock = super::input_style::style(cx) == InputStyle::Bar;
@@ -3157,7 +3159,7 @@ impl Render for SessionView {
                                 .when(todo_look == TodoStyle::Board && !surface_open, |d| {
                                     d.children(self.render_todo_board(rem_size, cx))
                                 })
-                                .children(self.render_path_menu(cx))
+                                .children(path_menu)
                                 .child(composer),
                         ),
                 )

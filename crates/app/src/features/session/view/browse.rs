@@ -33,7 +33,8 @@ impl SessionView {
                 return false;
             }
             if !self.composer.focus_handle(cx).is_focused(window)
-                || window.has_pending_keystrokes()
+                || Self::key_reserved(key, window, cx)
+                || self.path_menu_showing
                 || !self.extension.dialogs.is_empty()
                 || self.live.model_picker
                 || self.live.history_picker

@@ -341,6 +341,7 @@ pub struct SessionView {
     /// The `@` file menu's files and highlight (see `view::path_menu`):
     /// references are inline text, so nothing here becomes a tile.
     path_menu: view::PathMenu,
+    path_menu_showing: bool,
     /// Images waiting to go with the next prompt, shown as the numbered
     /// thumbnails of its strip and sent in that order; the N-th is the one
     /// the text's `[Image #N]` token names.
@@ -691,6 +692,7 @@ impl SessionView {
             kisses_blown: 0,
             composer_len: 0,
             path_menu: view::PathMenu::default(),
+            path_menu_showing: false,
             attachments: Vec::new(),
             files: Vec::new(),
             checking_files: false,
@@ -1544,6 +1546,32 @@ impl SessionView {
         }
     }
 
+    // An interceptor runs before dispatch. Yield to user bindings, explicit
+    // unbindings and multi-key sequences in the current focus context.
+    fn key_reserved(keystroke: &Keystroke, window: &Window, cx: &App) -> bool {
+        window.has_pending_keystrokes() || {
+            let map = cx.key_bindings();
+            let map = map.borrow();
+            let (bindings, pending) =
+                map.bindings_for_input(std::slice::from_ref(keystroke), &window.context_stack());
+            pending
+                || bindings
+                    .first()
+                    .is_some_and(|binding| crate::app::is_user_binding(binding, cx))
+                || (bindings.is_empty()
+                    && map
+                        .all_bindings_for_input(std::slice::from_ref(keystroke))
+                        .iter()
+                        .any(|binding| {
+                            binding.action().as_any().is::<NoAction>()
+                                && crate::app::is_user_binding(binding, cx)
+                                && binding.predicate().is_none_or(|predicate| {
+                                    predicate.depth_of(&window.context_stack()).is_some()
+                                })
+                        }))
+        }
+    }
+
     /// Ctrl+C in this tab, ahead of the key bindings. While a turn or
     /// `!command` runs it only stops it, as ⌘. does, and never arms the
     /// close; on the idle agent the first press shows the close hint for
@@ -1575,28 +1603,7 @@ impl SessionView {
         {
             return false;
         }
-        let reserved = window.has_pending_keystrokes() || {
-            let map = cx.key_bindings();
-            let map = map.borrow();
-            let (bindings, pending) =
-                map.bindings_for_input(std::slice::from_ref(keystroke), &window.context_stack());
-            pending
-                || bindings
-                    .first()
-                    .is_some_and(|binding| crate::app::is_user_binding(binding, cx))
-                || (bindings.is_empty()
-                    && map
-                        .all_bindings_for_input(std::slice::from_ref(keystroke))
-                        .iter()
-                        .any(|binding| {
-                            binding.action().as_any().is::<NoAction>()
-                                && crate::app::is_user_binding(binding, cx)
-                                && binding.predicate().is_none_or(|predicate| {
-                                    predicate.depth_of(&window.context_stack()).is_some()
-                                })
-                        }))
-        };
-        if reserved {
+        if Self::key_reserved(keystroke, window, cx) {
             self.live.interrupt_held = false;
             if self.live.double_interrupt.reset() {
                 cx.notify();

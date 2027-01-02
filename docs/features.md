@@ -313,7 +313,7 @@ Gentle Shell's rose and pixel wordmark, written in like the terminal intro. It f
 
 ### Conversation — Streaming answers and live tool cards
 
-**Read without changing a draft.** With the composer focused, press Alt+V. Scroll with `j` / `k`, Ctrl+D / Ctrl+U (half page), or Ctrl+F / Ctrl+B (full page). Use `gg` / `G` for the start or end of the loaded conversation. Press Esc or `i` to resume typing.
+**Read without changing a draft.** With the composer focused, press Alt+V. Custom shortcuts and explicit unbindings take precedence. Dismiss open `@` file suggestions before entering browse mode. Scroll with `j` / `k`, Ctrl+D / Ctrl+U (half page), or Ctrl+F / Ctrl+B (full page). Use `gg` / `G` for the start or end of the loaded conversation. Press Esc or `i` to resume typing.
 
 While the agent works, its steps and the short notes it writes between them show as one line whose title changes as the work moves on (its own words, or the tool at work: "Reading view.rs"), with the turn's time. Once done the line sums them up ("Read 2 files · Ran 1 command"), over the answer. Click it, at any moment, to see every step and note. Failed steps, pictures, panels and long answers always stay in view.
 
