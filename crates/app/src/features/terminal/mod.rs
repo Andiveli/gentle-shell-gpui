@@ -5048,7 +5048,7 @@ mod tests {
         };
         let height = view.read_with(cx, |view, _| view.term.lock().screen_lines());
         let rows = SCROLLBACK_LINES + height;
-        let data = String::from("\r\nold\r\nnew") + &"\r\nrest".repeat(rows - 2);
+        let data = String::from("\r\nold\r\nnew") + &"\r\nrest".repeat(rows - 2) + "\r";
         output(cx, data.as_bytes());
         cx.simulate_keystrokes("alt-v g g v l l y");
         cx.run_until_parked();
