@@ -1,8 +1,8 @@
 //! Keyboard navigation over rio's live scrollback, independent of the PTY cursor.
 
 use super::{
-    Column, Context, Crosswords, KeyDownEvent, Line, Listener, Pos, Scroll, Selection, SelectionType,
-    Side, TerminalView, Wide, Window, keys,
+    Column, Context, Crosswords, KeyDownEvent, Line, Listener, Pos, Scroll, Selection,
+    SelectionType, Side, TerminalView, Wide, Window, keys,
 };
 
 /// A buffer row stays put when more output scrolls into history.
@@ -41,8 +41,9 @@ pub(super) struct CopyMode {
 
 impl CopyMode {
     pub(super) fn expired(self, term: &Crosswords<Listener>) -> bool {
-        self.anchor
-            .is_some_and(|(anchor, _)| anchor.row.min(self.cursor.row) < term.lines_evicted() as i64)
+        self.anchor.is_some_and(|(anchor, _)| {
+            anchor.row.min(self.cursor.row) < term.lines_evicted() as i64
+        })
     }
 
     /// Only the retained grid bounds the selection, never the viewport. When
@@ -187,9 +188,7 @@ impl TerminalView {
         if ks.key == "escape" {
             self.toggle_copy_mode(&keys::ToggleCopyMode, window, cx);
         } else if let Some(mode) = &mut self.copy_mode {
-            if ks.key == "y"
-                && ks.modifiers == gpui_kit::Modifiers::none()
-                && mode.anchor.is_some()
+            if ks.key == "y" && ks.modifiers == gpui_kit::Modifiers::none() && mode.anchor.is_some()
             {
                 self.copy(&keys::Copy, window, cx);
             } else {
