@@ -320,6 +320,7 @@ pub struct TerminalView {
     reported_move: Option<(u8, usize, usize)>,
     scroll_accum: f32,
     copy_mode: Option<copy_mode::CopyMode>,
+    copy_search: copy_mode::Search,
     copy_exit_key: Option<String>,
     // Only Setup may defer text. Never replay keys typed in copy mode.
     pending_setup: Option<String>,
@@ -829,6 +830,7 @@ impl TerminalView {
             reported_move: None,
             scroll_accum: 0.,
             copy_mode: None,
+            copy_search: copy_mode::Search::default(),
             copy_exit_key: None,
             pending_setup: None,
             marked: None,
@@ -1624,7 +1626,7 @@ impl TerminalView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
-        // Consume auto-repeat from the key that closed copy mode, not a fresh press.
+        // Consume auto-repeat from the key that closed copy mode or its search prompt.
         if self.copy_exit_key.as_deref() == Some(ks.key.as_str()) {
             if event.is_held {
                 cx.stop_propagation();
@@ -1634,7 +1636,7 @@ impl TerminalView {
         }
         if self.copy_mode.is_some() {
             self.copy_mode_key(event, window, cx);
-            if self.copy_mode.is_none() {
+            if self.copy_mode.is_none() || ks.key == "escape" {
                 self.copy_exit_key = Some(ks.key.clone());
             }
             return;
@@ -3320,6 +3322,19 @@ impl Render for TerminalView {
                 this.drop_paths(std::slice::from_ref(&drag.path), window, cx);
             }))
             .child(grid)
+            .when_some(self.copy_search.prompt(), |this, prompt| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(rems(PADDING / 16.))
+                        .left(rems(PADDING / 16.))
+                        .max_w_full()
+                        .truncate()
+                        .bg(ui::surface())
+                        .text_color(ui::fg())
+                        .child(prompt),
+                )
+            })
             .when(selection_expired, |this| {
                 this.child(
                     div()
@@ -4964,6 +4979,93 @@ mod tests {
     }
 
     #[gpui::test]
+    fn copy_mode_search_moves_between_matches_without_shell_input(cx: &mut gpui::TestAppContext) {
+        let (view, cx, rx) = keyboard_pane(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let rows = "target one\r\ntarget two\r\n".to_owned() + &"gap\r\n".repeat(200);
+                Processor::default().advance(&mut *view.term.lock(), rows.as_bytes());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-v g g / t a r g e t enter n v e e y");
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("target two"));
+        assert!(typed_bytes(&rx).is_empty());
+    }
+
+    #[gpui::test]
+    fn copy_mode_word_motions_select_a_single_word(cx: &mut gpui::TestAppContext) {
+        let (view, cx, rx) = keyboard_pane(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                Processor::default().advance(&mut *view.term.lock(), b"one two three\r");
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-v w w b v e y");
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("two"));
+        assert!(typed_bytes(&rx).is_empty());
+    }
+
+    #[gpui::test]
+    fn copy_mode_space_selects_to_line_edges(cx: &mut gpui::TestAppContext) {
+        let (_view, cx, rx) = keyboard_pane(cx);
+        for (keys, expected) in [
+            ("alt-v l space shift-4 y", "bcd"),
+            ("alt-v l l space 0 y", "abc"),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            let text = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(text.as_deref(), Some(expected));
+            assert!(typed_bytes(&rx).is_empty());
+        }
+    }
+
+    #[gpui::test]
+    fn copy_mode_previous_match_and_search_cancel_stay_local(cx: &mut gpui::TestAppContext) {
+        let (view, cx, rx) = keyboard_pane(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                Processor::default().advance(&mut *view.term.lock(), b"hitA hitB hitC\r");
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-v / h i t enter n n shift-n / x escape v l l l y");
+        cx.run_until_parked();
+        let text = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(text.as_deref(), Some("hitB"));
+        assert!(typed_bytes(&rx).is_empty());
+    }
+
+    #[gpui::test]
+    fn holding_escape_only_cancels_the_search_prompt(cx: &mut gpui::TestAppContext) {
+        let (_view, cx, rx) = keyboard_pane(cx);
+        cx.simulate_keystrokes("alt-v / x");
+        let keystroke = gpui_kit::Keystroke::parse("escape").unwrap();
+        for is_held in [false, true] {
+            cx.simulate_event(gpui_kit::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+        }
+        cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+        cx.simulate_keystrokes("v l y");
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("ab"));
+        assert!(typed_bytes(&rx).is_empty());
+    }
+
+    #[gpui::test]
     fn copy_mode_uses_the_visible_cursor_or_bottom_left(cx: &mut gpui::TestAppContext) {
         let (view, cx, rx) = keyboard_pane(cx);
         for (visibility, expected) in [("h", "m"), ("l", "Z")] {
@@ -5045,10 +5147,21 @@ mod tests {
         assert_eq!(offset(cx), 0);
         cx.simulate_keystrokes("alt-v k");
         cx.run_until_parked();
-        assert_eq!(offset(cx), 1, "k scrolls up one row");
-        cx.simulate_keystrokes("j");
-        cx.run_until_parked();
-        assert_eq!(offset(cx), 0, "j scrolls down one row");
+        assert_eq!(offset(cx), 0, "k moves the cursor first");
+        let height = view.read_with(cx, |view, _| view.term.lock().screen_lines());
+        assert!(height > 4);
+        for _ in 1..height - 3 {
+            cx.simulate_keystrokes("k");
+        }
+        assert_eq!(offset(cx), 0, "two rows still visible above");
+        cx.simulate_keystrokes("up");
+        assert_eq!(offset(cx), 1, "keep two rows above");
+        for _ in 0..height - 5 {
+            cx.simulate_keystrokes("j");
+        }
+        assert_eq!(offset(cx), 1, "two rows still visible below");
+        cx.simulate_keystrokes("down");
+        assert_eq!(offset(cx), 0, "keep two rows below");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(typed_bytes(&rx).is_empty(), "copy mode wrote to the PTY");
@@ -5139,6 +5252,15 @@ mod tests {
         cx.simulate_keystrokes("alt-v g g v l l");
         output(cx, b"\r\nnext");
         cx.simulate_keystrokes("y j");
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("old"));
+        assert!(typed_bytes(&rx).is_empty());
+
+        // Evict only the moving end. A search must not revive the surviving anchor.
+        cx.simulate_keystrokes("g g 0 j v k");
+        output(cx, b"\r\nnext");
+        cx.simulate_keystrokes("/ r e s t enter y j");
         cx.run_until_parked();
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some("old"));
