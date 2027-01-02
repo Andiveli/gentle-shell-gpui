@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
           - pr: 2010
-            revision: 48e300a910e21741062a1111399f91c8ad406be1
+            revision: d9c605dfe91bcf938b0298db7641a840a46b4a1e
           - pr: 2114
-            revision: 547e0fc02bd516f06e030922455559a03ca40883
+            revision: 403b4a5a85431e2d380c4317fcb6ad996b2f5424
     name: Check PR ${{ matrix.pr }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
