@@ -81,5 +81,8 @@ fn browse_jumps_pages_and_returns_to_insert(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("i j");
     assert!(!drawn(cx, "browse-mode"));
     let composer = view.read_with(cx, |view, _| view.composer());
-    assert_eq!(composer.read_with(cx, |c, _| c.value().to_string()), "draftj");
+    assert_eq!(
+        composer.read_with(cx, |c, _| c.value().to_string()),
+        "draftj"
+    );
 }
