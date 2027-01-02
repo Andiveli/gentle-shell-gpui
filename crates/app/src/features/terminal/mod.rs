@@ -4955,6 +4955,79 @@ mod tests {
     }
 
     #[gpui::test]
+    fn copy_mode_uses_the_visible_cursor_or_bottom_left(cx: &mut gpui::TestAppContext) {
+        let (view, cx, rx) = keyboard_pane(cx);
+        for (visibility, expected) in [("h", "m"), ("l", "Z")] {
+            let output = format!("\x1b[999;1HZ\x1b[2;1HHola mundo\x1b[2;6H\x1b[?25{visibility}");
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    Processor::default().advance(&mut *view.term.lock(), output.as_bytes());
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("alt-v v y");
+            cx.run_until_parked();
+            let text = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(text.as_deref(), Some(expected));
+            assert!(typed_bytes(&rx).is_empty());
+        }
+    }
+
+    #[gpui::test]
+    fn copy_mode_enters_in_the_visible_history(cx: &mut gpui::TestAppContext) {
+        let (view, cx, rx) = keyboard_pane(cx);
+        let height = view.read_with(cx, |view, _| view.term.lock().screen_lines());
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let mut term = view.term.lock();
+                let mut rows = String::new();
+                for i in 0..2 * height {
+                    rows.push_str(if i == height - 1 { "\r\nZ" } else { "\r\nx" });
+                }
+                rows.push('\r');
+                Processor::default().advance(&mut *term, rows.as_bytes());
+                term.scroll_display(super::Scroll::Delta(height as i32));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-v");
+        cx.run_until_parked();
+        let offset = view.read_with(cx, |view, _| view.term.lock().display_offset());
+        assert_eq!(offset, height);
+        cx.simulate_keystrokes("v y");
+        cx.run_until_parked();
+        let text = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(text.as_deref(), Some("Z"));
+        assert!(typed_bytes(&rx).is_empty());
+    }
+
+    #[gpui::test]
+    fn setup_waits_for_copy_mode_exit_without_sending_enter(cx: &mut gpui::TestAppContext) {
+        let (view, cx, rx) = keyboard_pane(cx);
+        for exit in ["escape", "v l y", "alt-v"] {
+            cx.update(|_, cx| {
+                view.update(cx, |view, cx| view.type_when_ready("setup".into(), cx));
+            });
+            cx.simulate_keystrokes("alt-v");
+            cx.run_until_parked();
+            for _ in 0..5 {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(100));
+                cx.run_until_parked();
+            }
+            assert!(typed_bytes(&rx).is_empty());
+            cx.simulate_keystrokes(exit);
+            cx.run_until_parked();
+            assert_eq!(typed_bytes(&rx), b"setup", "exit with {exit}");
+            cx.simulate_keystrokes("alt-v escape j");
+            cx.run_until_parked();
+            assert_eq!(typed_bytes(&rx), b"j", "never replay a pending command");
+        }
+    }
+
+    #[gpui::test]
     fn alt_v_scrolls_locally_until_escape(cx: &mut gpui::TestAppContext) {
         let (view, cx, rx) = keyboard_pane(cx);
         let offset = |cx: &VisualTestContext| {
