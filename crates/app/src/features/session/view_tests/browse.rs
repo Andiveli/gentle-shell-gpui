@@ -18,6 +18,57 @@ fn conversation(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTes
 }
 
 #[gpui::test]
+fn alt_v_respects_a_composer_binding(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx);
+    cx.update(|_, cx| {
+        crate::app::bind_keys_from(
+            gentle_core::keymap::parse(
+                r#"{"bindings":[{"keys":"alt-v","action":"input::SelectAll","context":"Input"}]}"#,
+            ),
+            cx,
+        );
+    });
+    cx.simulate_keystrokes("alt-v");
+    assert!(!drawn(cx, "browse-mode"));
+    cx.simulate_input("x");
+    assert_eq!(composer_text(&view, cx), "x");
+}
+
+#[gpui::test]
+fn alt_v_respects_an_explicit_unbinding(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx);
+    cx.update(|_, cx| {
+        crate::app::bind_keys_from(
+            gentle_core::keymap::parse(r#"{"bindings":[{"keys":"alt-v","action":null}]}"#),
+            cx,
+        );
+    });
+    cx.simulate_keystrokes("alt-v j");
+    assert!(!drawn(cx, "browse-mode"));
+    assert_eq!(composer_text(&view, cx), "draftj");
+}
+
+#[gpui::test]
+fn alt_v_can_begin_a_user_chord(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx);
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = opened.clone();
+    cx.update(|_, cx| {
+        crate::app::bind_keys_from(
+            gentle_core::keymap::parse(
+                r#"{"bindings":[{"keys":"alt-v ctrl-alt-y","action":"gentle::OpenPalette"}]}"#,
+            ),
+            cx,
+        );
+        cx.on_action(move |_: &crate::features::workspace::OpenPalette, _| observed.set(true));
+    });
+    cx.simulate_keystrokes("alt-v ctrl-alt-y");
+    assert!(opened.get());
+    assert!(!drawn(cx, "browse-mode"));
+    assert_eq!(composer_text(&view, cx), "draft");
+}
+
+#[gpui::test]
 fn alt_v_browses_the_transcript_while_the_reply_streams(cx: &mut TestAppContext) {
     let (view, cx) = conversation(cx);
     let state = view.read_with(cx, |view, _| view.list.state());

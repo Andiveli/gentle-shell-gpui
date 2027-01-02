@@ -1224,6 +1224,20 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[gpui::test]
+    fn browse_does_not_take_the_keyboard_from_file_suggestions(cx: &mut TestAppContext) {
+        let dir = folder("browse-menu");
+        let (view, cx) = tab(cx, dir.clone());
+        type_at(&view, cx, "@a", 2);
+        assert!(drawn(cx, "path-menu"));
+        cx.simulate_keystrokes("alt-v");
+        assert!(!drawn(cx, "browse-mode"));
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(composer_text(&view, cx), "@src/main.rs ");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The arrows move the menu's highlight (not ↑/↓ history) and Enter picks
     /// the highlighted file.
     #[gpui::test]
